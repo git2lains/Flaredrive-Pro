@@ -9,6 +9,7 @@ import {
 
 function MultiSelectToolbar({
   multiSelected,
+  readOnly = false,
   onClose,
   onDownload,
   onRename,
@@ -16,6 +17,7 @@ function MultiSelectToolbar({
   onShare,
 }: {
   multiSelected: string[] | null;
+  readOnly?: boolean;
   onClose: () => void;
   onDownload: () => void;
   onRename: () => void;
@@ -26,7 +28,7 @@ function MultiSelectToolbar({
 
   useEffect(() => {
     if (!multiSelected || multiSelected.length === 0) {
-      setAnchorEl(null); // 或者调用你的 handleClose()
+      setAnchorEl(null);
     }
   }, [multiSelected]);
 
@@ -56,9 +58,11 @@ function MultiSelectToolbar({
         >
           <DownloadIcon />
         </IconButton>
-        <IconButton color="primary" onClick={onDelete}>
-          <DeleteIcon />
-        </IconButton>
+        {!readOnly && (
+          <IconButton color="primary" onClick={onDelete}>
+            <DeleteIcon />
+          </IconButton>
+        )}
         <IconButton
           color="primary"
           disabled={
@@ -76,8 +80,24 @@ function MultiSelectToolbar({
           >
             {multiSelected.length === 1 && (
               <React.Fragment>
-                <MenuItem onClick={onRename}>重命名</MenuItem>
-                <MenuItem onClick={onShare}>分享</MenuItem>
+                {!readOnly && (
+                  <MenuItem
+                    onClick={() => {
+                      setAnchorEl(null);
+                      onRename();
+                    }}
+                  >
+                    重命名
+                  </MenuItem>
+                )}
+                <MenuItem
+                  onClick={() => {
+                    setAnchorEl(null);
+                    onShare();
+                  }}
+                >
+                  分享
+                </MenuItem>
               </React.Fragment>
             )}
           </Menu>

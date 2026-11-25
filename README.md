@@ -32,6 +32,7 @@
 - 实现兼容 Windows Webdav
 - 新增 Web 端上传多线程支持（默认5线程）与提示
 - 新增下载/分享链接 Token 校验机制，防止文件路径爆破
+- 新增 `/center` 多用户控制中心（零外部数据库依赖、AES-256-GCM 密文存储、rootPath 目录隔离、读写/只读权限控制、RFC 4331 存储配额及 Cloudflare Turnstile 登录保护）
 
 ## 前置要求
 

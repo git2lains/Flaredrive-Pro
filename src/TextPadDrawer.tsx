@@ -28,9 +28,18 @@ const TextPadDrawer: React.FC<TextPadDrawerProps> = ({
   const [noteName, setNoteName] = useState("新建笔记.txt");
   const uploadEnqueue = useUploadEnqueue();
 
+  const isInvalidNoteName =
+    !noteName.trim() ||
+    noteName.trim() === "." ||
+    noteName.trim() === ".." ||
+    noteName.includes("/") ||
+    noteName.includes("\\");
+
   const handleSaveNote = () => {
+    if (isInvalidNoteName) return;
+    const cleanName = noteName.trim();
     const fileBlob = new Blob([noteText], { type: "text/plain" });
-    const file = new File([fileBlob], noteName, { type: "text/plain" });
+    const file = new File([fileBlob], cleanName, { type: "text/plain" });
     uploadEnqueue({ file, basedir: cwd });
     onUpload(); // Refresh file list after upload
     setOpen(false); // Close drawer
@@ -52,6 +61,8 @@ const TextPadDrawer: React.FC<TextPadDrawerProps> = ({
           label="文件名"
           value={noteName}
           onChange={(e) => setNoteName(e.target.value)}
+          error={isInvalidNoteName}
+          helperText={isInvalidNoteName ? "请输入合法文件名（不能含斜杠或 ..）" : ""}
           fullWidth
           sx={{ mb: 2 }}
         />
@@ -70,7 +81,7 @@ const TextPadDrawer: React.FC<TextPadDrawerProps> = ({
           variant="contained"
           sx={{ mt: 2 }}
           onClick={handleSaveNote}
-          disabled={!noteText.trim()}
+          disabled={!noteText.trim() || isInvalidNoteName}
         >
           保存或更新笔记
         </Button>

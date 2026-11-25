@@ -5,15 +5,70 @@ import { TransferTask } from "./transferQueue";
 
 const WEBDAV_ENDPOINT = "/webdav/";
 
-export async function fetchPath(path: string) {
+export interface DriveSessionUser {
+  username: string;
+  role: "admin" | "user";
+  permission: "RW" | "RO";
+  usedBytes: number;
+  quotaBytes: number | null;
+}
+
+let latestSessionUser: DriveSessionUser | null = null;
+
+export function getLatestDriveUser(): DriveSessionUser | null {
+  return latestSessionUser;
+}
+
+function formatHttpError(status: number, fallback: string): Error {
+  if (status === 507) {
+    return new Error("存储空间不足：已超出当前账号的配额限制");
+  }
+  if (status === 403) {
+    return new Error("权限不足：当前账号为只读模式 (RO) 或无权操作");
+  }
+  if (status === 401) {
+    return new Error("身份验证失败，请刷新页面重新登录");
+  }
+  return new Error(fallback);
+}
+
+export async function fetchPath(path: string): Promise<{
+  items: FileItem[];
+  sessionUser: DriveSessionUser | null;
+}> {
   const res = await fetch(`${WEBDAV_ENDPOINT}${encodeKey(path)}`, {
     method: "PROPFIND",
     headers: { Depth: "1" },
   });
 
-  if (!res.ok) throw new Error("Failed to fetch");
+  if (!res.ok) {
+    throw formatHttpError(res.status, "加载目录失败");
+  }
   if (!res.headers.get("Content-Type")?.includes("application/xml"))
     throw new Error("Invalid response");
+
+  const userHeader = res.headers.get("X-FlareDrive-User");
+  if (userHeader) {
+    const quotaRaw = res.headers.get("X-FlareDrive-Quota");
+    const quotaNum = quotaRaw ? Number(quotaRaw) : -1;
+    latestSessionUser = {
+      username: decodeURIComponent(userHeader),
+      role:
+        res.headers.get("X-FlareDrive-Role") === "admin" ? "admin" : "user",
+      permission:
+        res.headers.get("X-FlareDrive-Permission") === "RO" ? "RO" : "RW",
+      usedBytes: Number(res.headers.get("X-FlareDrive-Used") || 0),
+      quotaBytes: quotaNum > 0 ? quotaNum : null,
+    };
+  }
+
+  const decodeHrefKey = (rawHref: string) =>
+    rawHref
+      .replace(/^\/webdav\//, "")
+      .replace(/\/$/, "")
+      .split("/")
+      .map((seg) => decodeURIComponent(seg))
+      .join("/");
 
   const parser = new DOMParser();
   const text = await res.text();
@@ -21,9 +76,8 @@ export async function fetchPath(path: string) {
   const items: FileItem[] = Array.from(document.querySelectorAll("response"))
     .filter(
       (response) =>
-        decodeURIComponent(
-          response.querySelector("href")?.textContent ?? ""
-        ).slice(WEBDAV_ENDPOINT.length) !== path.replace(/\/$/, "")
+        decodeHrefKey(response.querySelector("href")?.textContent ?? "") !==
+        path.replace(/\/$/, "")
     )
     .map((response) => {
       const href = response.querySelector("href")?.textContent;
@@ -37,14 +91,29 @@ export async function fetchPath(path: string) {
         "thumbnail"
       )[0]?.textContent;
       return {
-        key: decodeURI(href).replace(/^\/webdav\//, ""),
+        key: decodeHrefKey(href),
         size: size ? Number(size) : 0,
         uploaded: lastModified!,
         httpMetadata: { contentType: contentType! },
         customMetadata: { thumbnail },
       } as FileItem;
     });
-  return items;
+  return { items, sessionUser: latestSessionUser };
+}
+
+export function buildShareFileUrl(
+  file: FileItem,
+  username?: string | null
+): string {
+  const t = `${file.size.toString(36)}-${Math.floor(
+    new Date(file.uploaded).getTime() / 1000
+  ).toString(36)}`;
+  const params = new URLSearchParams({ t });
+  const effectiveUser = username ?? latestSessionUser?.username;
+  if (effectiveUser) {
+    params.set("u", effectiveUser);
+  }
+  return `/webdav/${encodeKey(file.key)}?${params.toString()}`;
 }
 
 const THUMBNAIL_SIZE = 144;
@@ -63,7 +132,6 @@ export async function generateThumbnail(file: File) {
     });
     ctx.drawImage(image, 0, 0, THUMBNAIL_SIZE, THUMBNAIL_SIZE);
   } else if (file.type === "video/mp4") {
-    // Generate thumbnail from video
     const video = await new Promise<HTMLVideoElement>(
       async (resolve, reject) => {
         const video = document.createElement("video");
@@ -131,9 +199,14 @@ function xhrFetch(
         .getAllResponseHeaders()
         .trim()
         .split("\r\n")
+        .filter(Boolean)
         .reduce((acc, header) => {
-          const [key, value] = header.split(": ");
-          acc[key] = value;
+          const idx = header.indexOf(":");
+          if (idx > 0) {
+            const key = header.slice(0, idx).trim();
+            const value = header.slice(idx + 1).trim();
+            acc[key] = value;
+          }
           return acc;
         }, {} as Record<string, string>);
       resolve(new Response(xhr.responseText, { status: xhr.status, headers }));
@@ -144,6 +217,8 @@ function xhrFetch(
       typeof requestInit.body === "string"
     ) {
       xhr.send(requestInit.body);
+    } else {
+      xhr.send();
     }
   });
 }
@@ -166,6 +241,9 @@ export async function multipartUpload(
     headers,
     method: "POST",
   });
+  if (!uploadResponse.ok) {
+    throw formatHttpError(uploadResponse.status, "初始化分片上传失败");
+  }
   const { uploadId } = await uploadResponse.json<{ uploadId: string }>();
   const totalChunks = Math.ceil(file.size / SIZE_LIMIT);
 
@@ -200,12 +278,16 @@ export async function multipartUpload(
       const retryReducer = (acc: Promise<Response>) =>
         acc
           .then((res) => {
+            if (res.status === 507 || res.status === 403) return res;
             const retryAfter = res.headers.get("retry-after");
             if (!retryAfter) return res;
             return uploadPart();
           })
           .catch(uploadPart);
       const response = await [1, 2].reduce(retryReducer, uploadPart());
+      if (!response.ok) {
+        throw formatHttpError(response.status, "分片上传失败");
+      }
       return { partNumber: i, etag: response.headers.get("etag")! };
     })
   );
@@ -215,7 +297,9 @@ export async function multipartUpload(
     method: "POST",
     body: JSON.stringify({ parts: uploadedParts }),
   });
-  if (!response.ok) throw new Error(await response.text());
+  if (!response.ok) {
+    throw formatHttpError(response.status, await response.text());
+  }
   return response;
 }
 
@@ -225,10 +309,13 @@ export async function copyPaste(source: string, target: string, move = false) {
     `${WEBDAV_ENDPOINT}${encodeKey(target)}`,
     window.location.href
   );
-  await fetch(uploadUrl, {
+  const res = await fetch(uploadUrl, {
     method: move ? "MOVE" : "COPY",
     headers: { Destination: destinationUrl.href },
   });
+  if (!res.ok) {
+    throw formatHttpError(res.status, move ? "重命名或移动失败" : "复制失败");
+  }
 }
 
 export async function createFolder(cwd: string, folderName: string) {
@@ -240,7 +327,7 @@ export async function createFolder(cwd: string, folderName: string) {
   const uploadUrl = `${WEBDAV_ENDPOINT}${encodeKey(folderKey)}`;
   const res = await fetch(uploadUrl, { method: "MKCOL" });
   if (!res.ok) {
-    throw new Error("创建文件夹失败");
+    throw formatHttpError(res.status, "创建文件夹失败");
   }
 }
 
@@ -266,15 +353,17 @@ export async function processTransferTask({
 
       const thumbnailUploadUrl = `/webdav/_$flaredrive$/thumbnails/${digestHex}.png`;
       try {
-        await fetch(thumbnailUploadUrl, {
+        const thumbRes = await fetch(thumbnailUploadUrl, {
           method: "PUT",
           body: thumbnailBlob,
         });
-        thumbnailDigest = digestHex;
-      } catch (error) {
+        if (thumbRes.ok) {
+          thumbnailDigest = digestHex;
+        }
+      } catch {
         console.log(`Upload ${digestHex}.png failed`);
       }
-    } catch (error) {
+    } catch {
       console.log(`Generate thumbnail failed`);
     }
   }
@@ -288,11 +377,15 @@ export async function processTransferTask({
     });
   } else {
     const uploadUrl = `${WEBDAV_ENDPOINT}${encodeKey(remoteKey)}`;
-    return await xhrFetch(uploadUrl, {
+    const res = await xhrFetch(uploadUrl, {
       method: "PUT",
       headers,
       body: file,
       onUploadProgress: onTaskProgress,
     });
+    if (!res.ok) {
+      throw formatHttpError(res.status, "上传文件失败");
+    }
+    return res;
   }
 }

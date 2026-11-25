@@ -7,24 +7,28 @@ import {
   Snackbar,
   Stack,
 } from "@mui/material";
-import React, { useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 
 import Header from "./Header";
 import Main from "./Main";
 import ProgressDialog from "./ProgressDialog";
+import { DriveSessionUser } from "./app/transfer";
 import { TransferQueueProvider } from "./app/transferQueue";
+import CenterApp from "./center/CenterApp";
 
 const globalStyles = (
-  <GlobalStyles styles={{
-    "html, body, #root": {
-      height: "100%",
-      backgroundImage: "url(/bg-dark.webp)",
-      backgroundSize: "cover",
-      backgroundPosition: "center",
-      backgroundRepeat: "no-repeat",
-      backgroundAttachment: "fixed"
-    }
-  }} />
+  <GlobalStyles
+    styles={{
+      "html, body, #root": {
+        height: "100%",
+        backgroundImage: "url(/bg-dark.webp)",
+        backgroundSize: "cover",
+        backgroundPosition: "center",
+        backgroundRepeat: "no-repeat",
+        backgroundAttachment: "fixed",
+      },
+    }}
+  />
 );
 
 const theme = createTheme({
@@ -34,7 +38,7 @@ const theme = createTheme({
     background: {
       default: "transparent",
       paper: "rgba(23, 24, 36, 0.5)",
-    }
+    },
   },
   components: {
     MuiPaper: {
@@ -55,14 +59,43 @@ export type SortField = "name" | "time" | "size" | "type";
 export type SortOrder = "asc" | "desc";
 export type ViewMode = "list" | "grid";
 
+function isCenterPath(pathname: string): boolean {
+  return pathname === "/center" || pathname.startsWith("/center/");
+}
+
 function App() {
+  const [pathname, setPathname] = useState(() => window.location.pathname);
   const [search, setSearch] = useState("");
   const [showProgressDialog, setShowProgressDialog] = React.useState(false);
   const [error, setError] = useState<Error | null>(null);
+  const [sessionUser, setSessionUser] = useState<DriveSessionUser | null>(null);
 
   const [sortField, setSortField] = useState<SortField>("name");
   const [sortOrder, setSortOrder] = useState<SortOrder>("asc");
   const [viewMode, setViewMode] = useState<ViewMode>("grid");
+
+  useEffect(() => {
+    const handlePopState = () => setPathname(window.location.pathname);
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  const navigateTo = useCallback((targetPath: string) => {
+    if (window.location.pathname !== targetPath) {
+      window.history.pushState({}, "", targetPath);
+      setPathname(targetPath);
+    }
+  }, []);
+
+  if (isCenterPath(pathname)) {
+    return (
+      <ThemeProvider theme={theme}>
+        <CssBaseline />
+        {globalStyles}
+        <CenterApp onNavigateHome={() => navigateTo("/")} />
+      </ThemeProvider>
+    );
+  }
 
   return (
     <ThemeProvider theme={theme}>
@@ -82,6 +115,8 @@ function App() {
             }}
             viewMode={viewMode}
             onViewChange={setViewMode}
+            sessionUser={sessionUser}
+            onOpenCenter={() => navigateTo("/center")}
           />
           <Main
             search={search}
@@ -90,6 +125,8 @@ function App() {
             sortOrder={sortOrder}
             viewMode={viewMode}
             setShowProgressDialog={setShowProgressDialog}
+            sessionUser={sessionUser}
+            onSessionUserChange={setSessionUser}
           />
         </Stack>
         <Snackbar

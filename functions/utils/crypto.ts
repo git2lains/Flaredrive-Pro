@@ -1,0 +1,317 @@
+// functions/utils/crypto.ts
+// Zero-dependency Web Crypto utilities for Cloudflare Workers / Pages Functions:
+// - AES-256-GCM authenticated encryption for R2 user store
+// - PBKDF2-HMAC-SHA256 password hashing (60,000 iterations, Workers-safe)
+// - HMAC-SHA256 stateless admin session token signing & verification
+
+const PBKDF2_ITERATIONS = 60000;
+const AES_SALT = "flaredrive-pro:aes-256-gcm:v1";
+const HMAC_SALT = "flaredrive-pro:center-session-hmac:v1";
+export const DUMMY_PASSWORD_SALT_HEX = "0123456789abcdef0123456789abcdef";
+
+export function bytesToHex(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, "0");
+  }
+  return out;
+}
+
+export function hexToBytes(hex: string): Uint8Array {
+  if (hex.length % 2 !== 0) {
+    throw new Error("Invalid hex string");
+  }
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+export function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+export function bytesToBase64Url(bytes: Uint8Array): string {
+  return bytesToBase64(bytes)
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/g, "");
+}
+
+export function base64UrlToBytes(b64url: string): Uint8Array {
+  let b64 = b64url.replace(/-/g, "+").replace(/_/g, "/");
+  while (b64.length % 4 !== 0) {
+    b64 += "=";
+  }
+  return base64ToBytes(b64);
+}
+
+export function timingSafeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const aBytes = enc.encode(a);
+  const bBytes = enc.encode(b);
+  const maxLen = Math.max(aBytes.length, bBytes.length);
+  let diff = aBytes.length ^ bBytes.length;
+  for (let i = 0; i < maxLen; i++) {
+    diff |= (aBytes[i] ?? 0) ^ (bBytes[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+export async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(input)
+  );
+  return bytesToHex(new Uint8Array(digest));
+}
+
+export async function hashPassword(
+  password: string,
+  existingSaltHex?: string
+): Promise<{ hash: string; salt: string }> {
+  const saltBytes = existingSaltHex
+    ? hexToBytes(existingSaltHex)
+    : crypto.getRandomValues(new Uint8Array(16));
+
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    { name: "PBKDF2" },
+    false,
+    ["deriveBits"]
+  );
+
+  const derivedBits = await crypto.subtle.deriveBits(
+    {
+      name: "PBKDF2",
+      salt: saltBytes,
+      iterations: PBKDF2_ITERATIONS,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    256
+  );
+
+  return {
+    hash: bytesToHex(new Uint8Array(derivedBits)),
+    salt: bytesToHex(saltBytes),
+  };
+}
+
+export async function verifyPassword(
+  password: string,
+  expectedHash: string,
+  saltHex: string
+): Promise<boolean> {
+  try {
+    const { hash } = await hashPassword(password, saltHex);
+    return timingSafeEqual(hash, expectedHash);
+  } catch {
+    return false;
+  }
+}
+
+async function deriveAesGcmKey(masterSecret: string): Promise<CryptoKey> {
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(masterSecret),
+    { name: "PBKDF2" },
+    false,
+    ["deriveKey"]
+  );
+
+  return crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      salt: enc.encode(AES_SALT),
+      iterations: PBKDF2_ITERATIONS,
+      hash: "SHA-256",
+    },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+export interface EncryptedEnvelope {
+  v: 1;
+  alg: "AES-256-GCM";
+  iv: string;
+  ct: string;
+}
+
+export async function encryptJson(
+  data: unknown,
+  masterSecret: string
+): Promise<string> {
+  const key = await deriveAesGcmKey(masterSecret);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const plaintext = new TextEncoder().encode(JSON.stringify(data));
+
+  const ciphertext = await crypto.subtle.encrypt(
+    { name: "AES-GCM", iv, tagLength: 128 },
+    key,
+    plaintext
+  );
+
+  const envelope: EncryptedEnvelope = {
+    v: 1,
+    alg: "AES-256-GCM",
+    iv: bytesToBase64(iv),
+    ct: bytesToBase64(new Uint8Array(ciphertext)),
+  };
+  return JSON.stringify(envelope);
+}
+
+export async function decryptJson<T>(
+  rawEnvelope: string,
+  masterSecret: string
+): Promise<T> {
+  const parsed = JSON.parse(rawEnvelope) as EncryptedEnvelope;
+  if (!parsed || parsed.v !== 1 || parsed.alg !== "AES-256-GCM") {
+    throw new Error("Unsupported encrypted store format");
+  }
+
+  const key = await deriveAesGcmKey(masterSecret);
+  const iv = base64ToBytes(parsed.iv);
+  const ct = base64ToBytes(parsed.ct);
+
+  const plaintext = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv, tagLength: 128 },
+    key,
+    ct
+  );
+
+  return JSON.parse(new TextDecoder().decode(plaintext)) as T;
+}
+
+export interface AdminSessionPayload {
+  sub: string;
+  role: "admin";
+  pwdFp: string;
+  iat: number;
+  exp: number;
+}
+
+async function deriveHmacKey(masterSecret: string): Promise<CryptoKey> {
+  const enc = new TextEncoder();
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    enc.encode(`${HMAC_SALT}:${masterSecret}`)
+  );
+  return crypto.subtle.importKey(
+    "raw",
+    digest,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign", "verify"]
+  );
+}
+
+export async function signSessionToken(
+  username: string,
+  passwordHash: string,
+  masterSecret: string,
+  ttlSeconds: number = 86400
+): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const payload: AdminSessionPayload = {
+    sub: username,
+    role: "admin",
+    pwdFp: passwordHash.slice(0, 16),
+    iat: now,
+    exp: now + ttlSeconds,
+  };
+  const payloadPart = bytesToBase64Url(
+    new TextEncoder().encode(JSON.stringify(payload))
+  );
+  const key = await deriveHmacKey(masterSecret);
+  const sig = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(payloadPart)
+  );
+  const sigPart = bytesToBase64Url(new Uint8Array(sig));
+  return `${payloadPart}.${sigPart}`;
+}
+
+export async function verifySessionToken(
+  token: string,
+  masterSecret: string
+): Promise<AdminSessionPayload | null> {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 2) return null;
+    const [payloadPart, sigPart] = parts;
+    const key = await deriveHmacKey(masterSecret);
+    const sigBytes = base64UrlToBytes(sigPart);
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      sigBytes,
+      new TextEncoder().encode(payloadPart)
+    );
+    if (!valid) return null;
+
+    const payload = JSON.parse(
+      new TextDecoder().decode(base64UrlToBytes(payloadPart))
+    ) as AdminSessionPayload;
+    const now = Math.floor(Date.now() / 1000);
+    if (
+      !payload.sub ||
+      payload.role !== "admin" ||
+      !payload.pwdFp ||
+      payload.exp <= now
+    ) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export function parseBasicAuthHeader(
+  authHeader: string | null
+): { username: string; password: string } | null {
+  if (!authHeader || !authHeader.startsWith("Basic ")) {
+    return null;
+  }
+  try {
+    const b64 = authHeader.slice(6).trim();
+    const bytes = base64ToBytes(b64);
+    let decoded: string;
+    try {
+      decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    } catch {
+      decoded = Array.from(bytes)
+        .map((b) => String.fromCharCode(b))
+        .join("");
+    }
+    const colonIdx = decoded.indexOf(":");
+    if (colonIdx < 0) return null;
+    return {
+      username: decoded.slice(0, colonIdx),
+      password: decoded.slice(colonIdx + 1),
+    };
+  } catch {
+    return null;
+  }
+}

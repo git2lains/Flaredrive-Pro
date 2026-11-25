@@ -8,15 +8,23 @@ import {
   ListItemText,
   Tooltip,
   Box,
-  Typography
+  Typography,
+  Chip,
 } from "@mui/material";
 import { useState } from "react";
 import {
-  ArrowUpward, ArrowDownward, Sort as SortIcon,
-  GridView as ViewIcon, ViewList as ListIcon, CloudUpload as UploadIcon
+  ArrowUpward,
+  ArrowDownward,
+  Sort as SortIcon,
+  GridView as ViewIcon,
+  ViewList as ListIcon,
+  CloudUpload as UploadIcon,
+  AdminPanelSettings as AdminPanelSettingsIcon,
 } from "@mui/icons-material";
 
 import { SortField, SortOrder, ViewMode } from "./App";
+import { DriveSessionUser } from "./app/transfer";
+import { humanReadableSize } from "./app/utils";
 
 function Header({
   search,
@@ -27,6 +35,8 @@ function Header({
   onSortChange,
   viewMode,
   onViewChange,
+  sessionUser,
+  onOpenCenter,
 }: {
   search: string;
   onSearchChange: (newSearch: string) => void;
@@ -36,8 +46,9 @@ function Header({
   onSortChange: (field: SortField, order: SortOrder) => void;
   viewMode: ViewMode;
   onViewChange: (mode: ViewMode) => void;
+  sessionUser: DriveSessionUser | null;
+  onOpenCenter: () => void;
 }) {
-
   const [sortAnchorEl, setSortAnchorEl] = useState<null | HTMLElement>(null);
 
   const sortOptions: { label: string; value: SortField }[] = [
@@ -53,17 +64,60 @@ function Header({
     } else {
       onSortChange(field, "asc");
     }
-    setSortAnchorEl(null); // 关闭排序菜单
+    setSortAnchorEl(null);
   };
 
-return (
-    <Toolbar disableGutters sx={{ padding: 1, display: "flex", justifyContent: "space-between", gap: 2 }}>
-      
-      <Box sx={{ display: "flex", alignItems: "center", gap: 1.5, flex: 1, pl: 1 }}>
+  const quotaTooltip = sessionUser
+    ? sessionUser.quotaBytes
+      ? `当前账号: ${sessionUser.username} (${
+          sessionUser.permission === "RO" ? "只读" : "读写"
+        }) · 已用 ${humanReadableSize(
+          sessionUser.usedBytes
+        )} / ${humanReadableSize(sessionUser.quotaBytes)}`
+      : `当前账号: ${sessionUser.username} · 已用 ${humanReadableSize(
+          sessionUser.usedBytes
+        )} (不限配额)`
+    : "";
+
+  return (
+    <Toolbar
+      disableGutters
+      sx={{
+        padding: 1,
+        display: "flex",
+        justifyContent: "space-between",
+        gap: 2,
+      }}
+    >
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: 1.2,
+          flex: 1,
+          pl: 1,
+          minWidth: 0,
+        }}
+      >
         <img src="/logo144.png" alt="logo" style={{ width: 28, height: 28 }} />
         <Typography variant="subtitle1" fontWeight="bold" noWrap>
           R2网盘
         </Typography>
+        {sessionUser?.permission === "RO" && (
+          <Tooltip title={quotaTooltip}>
+            <Chip
+              label="只读"
+              size="small"
+              sx={{
+                height: 20,
+                fontSize: "0.7rem",
+                color: "#ffb74d",
+                backgroundColor: "rgba(255, 159, 67, 0.14)",
+                border: "1px solid rgba(255, 159, 67, 0.35)",
+              }}
+            />
+          </Tooltip>
+        )}
       </Box>
 
       <InputBase
@@ -72,9 +126,9 @@ return (
         value={search}
         onChange={(e) => onSearchChange(e.target.value)}
         sx={{
-          width: "40%", 
-          maxWidth: "600px", 
-          minWidth: "200px",
+          width: "40%",
+          maxWidth: "600px",
+          minWidth: "180px",
           backgroundColor: (theme) =>
             theme.palette.mode === "dark"
               ? "rgba(255, 255, 255, 0.06)"
@@ -90,11 +144,20 @@ return (
             backgroundColor: "rgba(255, 255, 255, 0.1)",
             boxShadow: "0 0 12px rgba(107, 124, 255, 0.4)",
             border: "1px solid rgba(107, 124, 255, 0.5)",
-          }
+          },
         }}
       />
-      
-      <Box sx={{ display: 'flex', flex: 1, justifyContent: 'flex-end', gap: 0.5, pr: 1 }}>
+
+      <Box
+        sx={{
+          display: "flex",
+          flex: 1,
+          justifyContent: "flex-end",
+          alignItems: "center",
+          gap: 0.5,
+          pr: 1,
+        }}
+      >
         <Tooltip title={viewMode === "grid" ? "切换为列表" : "切换为网格"}>
           <IconButton
             color="inherit"
@@ -118,7 +181,10 @@ return (
           onClose={() => setSortAnchorEl(null)}
         >
           {sortOptions.map((opt) => (
-            <MenuItem key={opt.value} onClick={() => handleSortClick(opt.value)}>
+            <MenuItem
+              key={opt.value}
+              onClick={() => handleSortClick(opt.value)}
+            >
               <ListItemText>{opt.label}</ListItemText>
               {sortField === opt.value && (
                 <ListItemIcon sx={{ minWidth: "auto", ml: 2 }}>
@@ -133,16 +199,25 @@ return (
           ))}
         </Menu>
 
-        <Tooltip title="上传任务">
-          <IconButton
-            color="inherit"
-            onClick={() => setShowProgressDialog(true)}
-          >
-            <UploadIcon />
-          </IconButton>
-        </Tooltip>
-      </Box>
+        {sessionUser?.permission !== "RO" && (
+          <Tooltip title={quotaTooltip || "上传任务"}>
+            <IconButton
+              color="inherit"
+              onClick={() => setShowProgressDialog(true)}
+            >
+              <UploadIcon />
+            </IconButton>
+          </Tooltip>
+        )}
 
+        {(!sessionUser || sessionUser.role === "admin") && (
+          <Tooltip title="多用户控制中心 (/center)">
+            <IconButton color="inherit" onClick={onOpenCenter}>
+              <AdminPanelSettingsIcon />
+            </IconButton>
+          </Tooltip>
+        )}
+      </Box>
     </Toolbar>
   );
 }

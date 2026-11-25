@@ -26,11 +26,13 @@
 
 6. 展开 「环境变量（高级）」，添加以下环境变量：
 
-| 变量名称               | 值  | 备注                 | 是否必填 |
-|--------------------|----|--------------------|------|
-| WEBDAV_USERNAME    | 任意 | 登录账号               | 是    |
-| WEBDAV_PASSWORD    | 任意 | 登录密码               | 是    |
-| WEBDAV_PUBLIC_READ | 1  | 加入这个环境变量代表启用公开读取权限 | 否    |
+| 变量名称                 | 值  | 备注                                     | 是否必填 |
+|----------------------|----|----------------------------------------|------|
+| WEBDAV_USERNAME      | 任意 | 初始超级管理员账号                              | 是    |
+| WEBDAV_PASSWORD      | 任意 | 初始超级管理员密码（同时用于 R2 用户库 AES-256-GCM 加密） | 是    |
+| TURNSTILE_SITE_KEY   | 任意 | Cloudflare Turnstile 站点公钥（启用 `/center` 登录人机验证） | 否    |
+| TURNSTILE_SECRET_KEY | 任意 | Cloudflare Turnstile 服务端密钥             | 否    |
+| WEBDAV_PUBLIC_READ   | 1  | 加入这个环境变量代表启用公开读取权限                     | 否    |
 
 ![09](09.png)
 

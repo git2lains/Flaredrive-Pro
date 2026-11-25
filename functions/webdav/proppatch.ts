@@ -1,12 +1,13 @@
-import { RequestHandlerParams } from "./utils";
+import { escapeXml, RequestHandlerParams } from "./utils";
 
-export async function handleRequestProppatch({ path, request }: RequestHandlerParams) {
-  // 伪造 PROPPATCH 绕过 Windows Webdav 核查机制
-  
+export async function handleRequestProppatch({
+  request,
+}: RequestHandlerParams) {
+  const safeHref = escapeXml(new URL(request.url).pathname);
   const xml = `<?xml version="1.0" encoding="utf-8" ?>
 <D:multistatus xmlns:D="DAV:">
   <D:response>
-    <D:href>${new URL(request.url).pathname}</D:href>
+    <D:href>${safeHref}</D:href>
     <D:propstat>
       <D:prop>
         <D:creationdate/>

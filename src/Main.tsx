@@ -12,7 +12,7 @@ import {
   DialogContent,
   DialogContentText,
   DialogActions,
-  TextField
+  TextField,
 } from "@mui/material";
 import { Home as HomeIcon, NoteAdd as NoteAddIcon } from "@mui/icons-material";
 
@@ -20,11 +20,15 @@ import FileGrid, { encodeKey, FileItem, isDirectory } from "./FileGrid";
 import MultiSelectToolbar from "./MultiSelectToolbar";
 import UploadDrawer, { UploadFab } from "./UploadDrawer";
 import TextPadDrawer from "./TextPadDrawer";
-import { copyPaste, fetchPath } from "./app/transfer";
+import {
+  buildShareFileUrl,
+  copyPaste,
+  DriveSessionUser,
+  fetchPath,
+} from "./app/transfer";
 import { useTransferQueue, useUploadEnqueue } from "./app/transferQueue";
 import { SortField, SortOrder, ViewMode } from "./App";
 
-// Centered helper
 function Centered({ children }: { children: React.ReactNode }) {
   return (
     <Box
@@ -40,7 +44,6 @@ function Centered({ children }: { children: React.ReactNode }) {
   );
 }
 
-// Breadcrumb component
 function PathBreadcrumb({
   path,
   onCwdChange,
@@ -76,7 +79,6 @@ function PathBreadcrumb({
   );
 }
 
-// DropZone wrapper
 function DropZone({
   children,
   onDrop,
@@ -115,7 +117,6 @@ function DropZone({
   );
 }
 
-// Main Component
 function Main({
   search,
   onError,
@@ -123,6 +124,8 @@ function Main({
   sortOrder,
   viewMode,
   setShowProgressDialog,
+  sessionUser,
+  onSessionUserChange,
 }: {
   search: string;
   onError: (error: Error) => void;
@@ -130,6 +133,8 @@ function Main({
   sortOrder: SortOrder;
   viewMode: ViewMode;
   setShowProgressDialog: (show: boolean) => void;
+  sessionUser: DriveSessionUser | null;
+  onSessionUserChange: (user: DriveSessionUser | null) => void;
 }) {
   const [cwd, setCwd] = useState("");
   const [files, setFiles] = useState<FileItem[]>([]);
@@ -139,7 +144,6 @@ function Main({
   const [showTextPadDrawer, setShowTextPadDrawer] = useState(false);
   const [lastUploadKey, setLastUploadKey] = useState<string | null>(null);
 
-  // --- 新增弹窗状态 ---
   const [renameDialogOpen, setRenameDialogOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
@@ -147,15 +151,20 @@ function Main({
   const transferQueue = useTransferQueue();
   const uploadEnqueue = useUploadEnqueue();
 
+  const isReadOnly = sessionUser?.permission === "RO";
+
   const fetchFiles = useCallback(() => {
     fetchPath(cwd)
-      .then((files) => {
-        setFiles(files);
+      .then(({ items, sessionUser: nextUser }) => {
+        setFiles(items);
+        if (nextUser) {
+          onSessionUserChange(nextUser);
+        }
         setMultiSelected(null);
       })
       .catch(onError)
       .finally(() => setLoading(false));
-  }, [cwd, onError]);
+  }, [cwd, onError, onSessionUserChange]);
 
   useEffect(() => setLoading(true), [cwd]);
 
@@ -169,20 +178,26 @@ function Main({
     if (["pending", "in-progress"].includes(lastFile.status)) {
       setLastUploadKey(lastFile.remoteKey);
     } else if (lastUploadKey) {
+      if (lastFile.status === "failed" && lastFile.error) {
+        onError(
+          lastFile.error instanceof Error
+            ? lastFile.error
+            : new Error(String(lastFile.error))
+        );
+      }
       fetchFiles();
       setLastUploadKey(null);
     }
-  }, [cwd, fetchFiles, lastUploadKey, transferQueue]);
+  }, [cwd, fetchFiles, lastUploadKey, onError, transferQueue]);
 
   const filteredFiles = useMemo(() => {
     const result = search
       ? files.filter((file) =>
-        file.key.toLowerCase().includes(search.toLowerCase())
-      )
+          file.key.toLowerCase().includes(search.toLowerCase())
+        )
       : [...files];
 
     result.sort((a, b) => {
-      // 文件夹始终优先排在最前面
       const aIsDir = isDirectory(a);
       const bIsDir = isDirectory(b);
       if (aIsDir && !bIsDir) return -1;
@@ -234,9 +249,16 @@ function Main({
         </Centered>
       ) : (
         <DropZone
-          onDrop={(files) => {
+          onDrop={(droppedFiles) => {
+            if (isReadOnly) {
+              onError(new Error("当前账号为只读模式 (RO)，无法上传文件"));
+              return;
+            }
             uploadEnqueue(
-              ...Array.from(files).map((file) => ({ file, basedir: cwd }))
+              ...Array.from(droppedFiles).map((file) => ({
+                file,
+                basedir: cwd,
+              }))
             );
             setShowProgressDialog(true);
           }}
@@ -248,11 +270,12 @@ function Main({
             onMultiSelect={handleMultiSelect}
             emptyMessage={<Centered>没有找到文件和文件夹</Centered>}
             viewMode={viewMode}
+            currentUsername={sessionUser?.username}
           />
         </DropZone>
       )}
 
-      {multiSelected === null && (
+      {multiSelected === null && !isReadOnly && (
         <>
           <UploadFab onClick={() => setShowUploadDrawer(true)} />
           <Button
@@ -271,62 +294,79 @@ function Main({
         </>
       )}
 
-      <UploadDrawer
-        open={showUploadDrawer}
-        setOpen={setShowUploadDrawer}
-        cwd={cwd}
-        onUpload={fetchFiles}
-        setShowProgressDialog={setShowProgressDialog}
-      />
+      {!isReadOnly && (
+        <>
+          <UploadDrawer
+            open={showUploadDrawer}
+            setOpen={setShowUploadDrawer}
+            cwd={cwd}
+            onUpload={fetchFiles}
+            setShowProgressDialog={setShowProgressDialog}
+          />
 
-      <TextPadDrawer
-        open={showTextPadDrawer}
-        setOpen={setShowTextPadDrawer}
-        cwd={cwd}
-        onUpload={fetchFiles}
-      />
+          <TextPadDrawer
+            open={showTextPadDrawer}
+            setOpen={setShowTextPadDrawer}
+            cwd={cwd}
+            onUpload={fetchFiles}
+          />
+        </>
+      )}
 
       <MultiSelectToolbar
         multiSelected={multiSelected}
+        readOnly={isReadOnly}
         onClose={() => setMultiSelected(null)}
         onDownload={() => {
           if (multiSelected?.length !== 1) return;
           const file = files.find((f) => f.key === multiSelected[0]);
           if (!file) return;
-          const t = `${file.size.toString(36)}-${Math.floor(new Date(file.uploaded).getTime() / 1000).toString(36)}`;
 
           const a = document.createElement("a");
-          a.href = `/webdav/${encodeKey(file.key)}?t=${t}`;
+          a.href = buildShareFileUrl(file, sessionUser?.username);
           a.download = file.key.split("/").pop()!;
           a.click();
         }}
         onRename={() => {
-          if (multiSelected?.length !== 1) return;
-          // 取出原本的文件名（去掉结尾可能的斜杠后再分割）
-          const oldName = multiSelected[0].replace(/\/$/, "").split("/").pop() || "";
+          if (isReadOnly || multiSelected?.length !== 1) return;
+          const oldName =
+            multiSelected[0].replace(/\/$/, "").split("/").pop() || "";
           setRenameValue(oldName);
           setRenameDialogOpen(true);
         }}
         onDelete={() => {
-          if (!multiSelected?.length) return;
+          if (isReadOnly || !multiSelected?.length) return;
           setDeleteDialogOpen(true);
         }}
-        onShare={() => {
+        onShare={async () => {
           if (multiSelected?.length !== 1) return;
           const file = files.find((f) => f.key === multiSelected[0]);
           if (!file) return;
-          const t = `${file.size.toString(36)}-${Math.floor(new Date(file.uploaded).getTime() / 1000).toString(36)}`;
 
           const url = new URL(
-            `/webdav/${encodeKey(file.key)}?t=${t}`,
+            buildShareFileUrl(file, sessionUser?.username),
             window.location.href
           );
-          navigator.share({ url: url.toString() });
+          if (navigator.share) {
+            try {
+              await navigator.share({ url: url.toString() });
+            } catch {
+              // ignore cancel
+            }
+          } else if (navigator.clipboard) {
+            await navigator.clipboard.writeText(url.toString());
+            onError(new Error("分享链接已复制到剪贴板"));
+          }
         }}
       />
 
       {/* 重命名弹窗 */}
-      <Dialog open={renameDialogOpen} onClose={() => setRenameDialogOpen(false)} fullWidth maxWidth="xs">
+      <Dialog
+        open={renameDialogOpen}
+        onClose={() => setRenameDialogOpen(false)}
+        fullWidth
+        maxWidth="xs"
+      >
         <DialogTitle>重命名</DialogTitle>
         <DialogContent>
           <TextField
@@ -339,21 +379,38 @@ function Main({
             value={renameValue}
             onChange={(e) => setRenameValue(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') document.getElementById('btn-confirm-rename')?.click();
+              if (e.key === "Enter")
+                document.getElementById("btn-confirm-rename")?.click();
             }}
           />
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setRenameDialogOpen(false)}>取消</Button>
-          <Button 
+          <Button
             id="btn-confirm-rename"
             onClick={async () => {
-              if (multiSelected?.length === 1 && renameValue) {
-                await copyPaste(multiSelected[0], cwd + renameValue, true);
-                fetchFiles();
+              const trimmedName = renameValue.trim();
+              if (
+                !trimmedName ||
+                trimmedName === "." ||
+                trimmedName === ".." ||
+                trimmedName.includes("/") ||
+                trimmedName.includes("\\")
+              ) {
+                onError(new Error("无效的名称：不能包含斜杠或 .."));
+                return;
               }
-              setRenameDialogOpen(false);
-              setMultiSelected(null);
+              try {
+                if (multiSelected?.length === 1) {
+                  await copyPaste(multiSelected[0], cwd + trimmedName, true);
+                  fetchFiles();
+                }
+              } catch (err: any) {
+                onError(err instanceof Error ? err : new Error(String(err)));
+              } finally {
+                setRenameDialogOpen(false);
+                setMultiSelected(null);
+              }
             }}
           >
             确定
@@ -362,7 +419,10 @@ function Main({
       </Dialog>
 
       {/* 删除确认弹窗 */}
-      <Dialog open={deleteDialogOpen} onClose={() => setDeleteDialogOpen(false)}>
+      <Dialog
+        open={deleteDialogOpen}
+        onClose={() => setDeleteDialogOpen(false)}
+      >
         <DialogTitle>确认删除</DialogTitle>
         <DialogContent>
           <DialogContentText>
@@ -371,17 +431,27 @@ function Main({
         </DialogContent>
         <DialogActions>
           <Button onClick={() => setDeleteDialogOpen(false)}>取消</Button>
-          <Button 
-            color="error" 
+          <Button
+            color="error"
             onClick={async () => {
-              if (multiSelected?.length) {
-                for (const key of multiSelected) {
-                  await fetch(`/webdav/${encodeKey(key)}`, { method: "DELETE" });
+              try {
+                if (multiSelected?.length) {
+                  for (const key of multiSelected) {
+                    const res = await fetch(`/webdav/${encodeKey(key)}`, {
+                      method: "DELETE",
+                    });
+                    if (!res.ok) {
+                      throw new Error("删除失败或无权限");
+                    }
+                  }
+                  fetchFiles();
                 }
-                fetchFiles();
+              } catch (err: any) {
+                onError(err instanceof Error ? err : new Error(String(err)));
+              } finally {
+                setDeleteDialogOpen(false);
+                setMultiSelected(null);
               }
-              setDeleteDialogOpen(false);
-              setMultiSelected(null);
             }}
           >
             删除

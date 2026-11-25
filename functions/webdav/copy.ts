@@ -1,72 +1,150 @@
 import pLimit from "p-limit";
 
-import { notFound } from "./utils";
-import { listAll, RequestHandlerParams, WEBDAV_ENDPOINT } from "./utils";
+import {
+  forbidden,
+  insufficientStorage,
+  listAll,
+  notFound,
+  RequestHandlerParams,
+  WEBDAV_ENDPOINT,
+} from "./utils";
+import {
+  applyStorageDelta,
+  checkQuotaAvailable,
+  ensureRootDirectoryMarkers,
+  sanitizeVirtualPath,
+  SYSTEM_PREFIX,
+  toPhysicalPath,
+} from "../utils/userStore";
 
-export async function handleRequestCopy({
-  bucket,
-  path,
-  request,
-}: RequestHandlerParams) {
+export async function handleRequestCopy(
+  params: RequestHandlerParams,
+  options?: { skipQuotaCheck?: boolean }
+) {
+  const { bucket, path, virtualPath, request, env, user } = params;
+  if (virtualPath === "" || path === "") {
+    return new Response("Bad Request", { status: 400 });
+  }
+
   const dontOverwrite = request.headers.get("Overwrite") === "F";
   const destinationHeader = request.headers.get("Destination");
   if (destinationHeader === null)
     return new Response("Bad Request", { status: 400 });
 
+  let destUrl: URL;
+  const reqUrl = new URL(request.url);
+  try {
+    destUrl = new URL(destinationHeader, request.url);
+  } catch {
+    return new Response("Bad Request: Invalid Destination URL", { status: 400 });
+  }
+
+  // RFC 4918: Reject cross-origin Destination headers with 502 Bad Gateway
+  if (destUrl.host !== reqUrl.host) {
+    return new Response("Bad Gateway: Cross-host copy not allowed", {
+      status: 502,
+    });
+  }
+
   const src = await bucket.get(path);
   if (src === null) return notFound();
 
-  const destPathname = new URL(destinationHeader).pathname;
-  const decodedPathname = decodeURIComponent(destPathname).replace(/\/$/, "");
+  const decodedPathname = decodeURIComponent(destUrl.pathname).replace(
+    /\/$/,
+    ""
+  );
   if (!decodedPathname.startsWith(WEBDAV_ENDPOINT))
     return new Response("Bad Request", { status: 400 });
-  const destination = decodedPathname.slice(WEBDAV_ENDPOINT.length);
+
+  const rawDestVirtual = decodedPathname.slice(WEBDAV_ENDPOINT.length);
+  const destVirtual = sanitizeVirtualPath(rawDestVirtual);
+  if (destVirtual === null || destVirtual === "") {
+    return new Response("Bad Request", { status: 400 });
+  }
+  if (destVirtual.startsWith(SYSTEM_PREFIX)) {
+    return forbidden("Cannot copy into system path");
+  }
+
+  const rootPrefix = user?.rootPath || "";
+  const destination = toPhysicalPath(rootPrefix, destVirtual);
 
   if (
     destination === path ||
     (src.httpMetadata?.contentType === "application/x-directory" &&
       destination.startsWith(path + "/"))
-  )
+  ) {
     return new Response("Bad Request", { status: 400 });
+  }
 
-  // Check if the destination already exists
+  const destVirtualParent = destVirtual.replace(/(\/|^)[^/]*$/, "");
+  if (destVirtualParent === "" && rootPrefix) {
+    await ensureRootDirectoryMarkers(bucket, rootPrefix);
+  }
+
   const destinationExists = await bucket.head(destination);
-  if (dontOverwrite && destinationExists)
+  if (dontOverwrite && destinationExists) {
     return new Response("Precondition Failed", { status: 412 });
+  }
+
+  const isDirectory =
+    src.httpMetadata?.contentType === "application/x-directory";
+
+  const depth = request.headers.get("Depth") ?? "infinity";
+  const childObjects: R2Object[] = [];
+  if (isDirectory) {
+    if (depth === "infinity") {
+      const prefix = path + "/";
+      for await (const object of listAll(bucket, prefix, true)) {
+        childObjects.push(object);
+      }
+    } else if (depth !== "0") {
+      return new Response("Bad Request", { status: 400 });
+    }
+  }
+
+  const totalIncomingBytes =
+    src.size + childObjects.reduce((acc, o) => acc + o.size, 0);
+  const replacedRootBytes = destinationExists?.size || 0;
+  const estimatedNetGain = Math.max(0, totalIncomingBytes - replacedRootBytes);
+
+  if (
+    !options?.skipQuotaCheck &&
+    user &&
+    estimatedNetGain > 0 &&
+    !checkQuotaAvailable(user, estimatedNetGain)
+  ) {
+    return insufficientStorage();
+  }
+
   await bucket.put(destination, src.body, {
     httpMetadata: src.httpMetadata,
     customMetadata: src.customMetadata,
   });
 
-  const isDirectory =
-    src.httpMetadata?.contentType === "application/x-directory";
-  if (isDirectory) {
-    const depth = request.headers.get("Depth") ?? "infinity";
-    switch (depth) {
-      case "0":
-        break;
-      case "infinity": {
-        const prefix = path + "/";
-        const copy = async (object: R2Object) => {
-          const target = `${destination}/${object.key.slice(prefix.length)}`;
-          const src = await bucket.get(object.key);
-          if (src === null) return;
-          await bucket.put(target, src.body, {
-            httpMetadata: object.httpMetadata,
-            customMetadata: object.customMetadata,
-          });
-        };
-        const limit = pLimit(5);
-        const promises = [];
-        for await (const object of listAll(bucket, prefix, true)) {
-          promises.push(limit(() => copy(object)));
-        }
-        await Promise.all(promises);
-        break;
-      }
-      default:
-        return new Response("Bad Request", { status: 400 });
-    }
+  let actualDelta = src.size - replacedRootBytes;
+
+  if (isDirectory && depth === "infinity" && childObjects.length > 0) {
+    const prefix = path + "/";
+    const copyChild = async (object: R2Object) => {
+      const target = `${destination}/${object.key.slice(prefix.length)}`;
+      const existingChild = await bucket.head(target);
+      const childSrc = await bucket.get(object.key);
+      if (childSrc === null) return 0;
+      await bucket.put(target, childSrc.body, {
+        httpMetadata: object.httpMetadata,
+        customMetadata: object.customMetadata,
+      });
+      return object.size - (existingChild?.size || 0);
+    };
+    const limit = pLimit(5);
+    const deltas = await Promise.all(
+      childObjects.map((obj) => limit(() => copyChild(obj)))
+    );
+    actualDelta += deltas.reduce((a, b) => a + b, 0);
+  }
+
+  if (actualDelta !== 0) {
+    await applyStorageDelta(bucket, env, destination, actualDelta);
   }
 
   if (destinationExists) {

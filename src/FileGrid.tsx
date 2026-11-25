@@ -8,6 +8,7 @@ import {
 } from "@mui/material";
 import MimeIcon from "./MimeIcon";
 import { humanReadableSize } from "./app/utils";
+import { buildShareFileUrl } from "./app/transfer";
 import { ViewMode } from "./App";
 
 export interface FileItem {
@@ -37,6 +38,7 @@ function FileGrid({
   onMultiSelect,
   emptyMessage,
   viewMode,
+  currentUsername,
 }: {
   files: FileItem[];
   onCwdChange: (newCwd: string) => void;
@@ -44,6 +46,7 @@ function FileGrid({
   onMultiSelect: (key: string) => void;
   emptyMessage?: React.ReactNode;
   viewMode: ViewMode;
+  currentUsername?: string | null;
 }) {
   return files.length === 0 ? (
     <>{emptyMessage}</>
@@ -63,14 +66,13 @@ function FileGrid({
           border: "1px solid rgba(255, 255, 255, 0.08)",
           borderRadius: 3,
           boxShadow: "0 8px 32px 0 rgba(0, 0, 0, 0.37)",
-        })
+        }),
       }}
     >
       {files.map((file) => (
         <Grid
           item
           key={file.key}
-          // 根据视图模式动态调整列宽：列表模式占满单行，网格模式多列
           xs={viewMode === "list" ? 12 : 6}
           sm={viewMode === "list" ? 12 : 4}
           md={viewMode === "list" ? 12 : 3}
@@ -85,9 +87,8 @@ function FileGrid({
               } else if (isDirectory(file)) {
                 onCwdChange(file.key + "/");
               } else {
-                const t = `${file.size.toString(36)}-${Math.floor(new Date(file.uploaded).getTime() / 1000).toString(36)}`;
                 window.open(
-                  `/webdav/${encodeKey(file.key)}?t=${t}`,
+                  buildShareFileUrl(file, currentUsername),
                   "_blank",
                   "noopener,noreferrer"
                 );
@@ -100,21 +101,18 @@ function FileGrid({
             sx={{
               userSelect: "none",
               borderRadius: 2,
-              // 网格模式使用垂直布局，列表模式使用水平布局
               flexDirection: viewMode === "grid" ? "column" : "row",
               alignItems: "center",
               textAlign: viewMode === "grid" ? "center" : "left",
               padding: viewMode === "grid" ? 2 : 1,
-              height: "100%", // 确保网格高度一致
+              height: "100%",
             }}
           >
             <ListItemIcon
               sx={{
                 minWidth: "auto",
-                // 控制图标边距
                 mr: viewMode === "list" ? 2 : 0,
                 mb: viewMode === "grid" ? 1 : 0,
-                // 如果是网格模式，尝试放大内部 SVG 图标
                 "& svg": {
                   fontSize: viewMode === "grid" ? 56 : 32,
                 },
@@ -145,7 +143,6 @@ function FileGrid({
                 width: "100%",
                 maxWidth: "100%",
               }}
-              // 统一文本容器的宽度行为
               sx={{
                 width: "100%",
                 margin: 0,
@@ -157,7 +154,6 @@ function FileGrid({
               }}
               secondary={
                 viewMode === "list" ? (
-                  // 列表视图：显示时间和大小
                   <React.Fragment>
                     <Box
                       sx={{
@@ -171,10 +167,10 @@ function FileGrid({
                     {!isDirectory(file) && humanReadableSize(file.size)}
                   </React.Fragment>
                 ) : (
-                  // 网格视图：精简显示，仅显示文件大小以避免换行破坏布局
                   <React.Fragment>
-                    {!isDirectory(file) ? humanReadableSize(file.size) : "\u00A0"}
-                    {/* 使用 \u00A0 (空格) 占位，让文件夹和文件的高度保持一致 */}
+                    {!isDirectory(file)
+                      ? humanReadableSize(file.size)
+                      : "\u00A0"}
                   </React.Fragment>
                 )
               }
