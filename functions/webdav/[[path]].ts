@@ -89,7 +89,15 @@ export const onRequest: PagesFunction<FlareDriveEnv> = async function (
   } catch {
     return new Response("Bad Request", { status: 400 });
   }
-  if (!bucket) return notFound();
+  if (!bucket) {
+    return new Response(
+      "未检测到 R2 存储桶绑定 (BUCKET)，请在 Cloudflare Pages「设置 -> 绑定」中添加 R2 存储桶并重新部署",
+      {
+        status: 503,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      }
+    );
+  }
 
   const normalizedRaw = rawPath.replace(/^\/+/, "");
   const isSystemPath = normalizedRaw.startsWith(SYSTEM_PREFIX);

@@ -20,6 +20,11 @@ export function getLatestDriveUser(): DriveSessionUser | null {
 }
 
 function formatHttpError(status: number, fallback: string): Error {
+  if (status === 503) {
+    return new Error(
+      "未检测到 R2 存储桶绑定 (BUCKET)，请在 Cloudflare Pages「设置 -> 绑定」中添加 R2 绑定并重新部署"
+    );
+  }
   if (status === 507) {
     return new Error("存储空间不足：已超出当前账号的配额限制");
   }

@@ -130,14 +130,37 @@ export function clearAuthFailures(key: string): void {
   failedRateLimitMap.delete(key);
 }
 
+function isR2BucketLike(val: unknown): val is R2Bucket {
+  if (!val || typeof val !== "object") return false;
+  const candidate = val as Record<string, unknown>;
+  return (
+    typeof candidate.get === "function" &&
+    typeof candidate.put === "function" &&
+    typeof candidate.list === "function" &&
+    typeof candidate.head === "function"
+  );
+}
+
 export function resolveBucket(
   request: Request,
   env: FlareDriveEnv
 ): R2Bucket | null {
   const url = new URL(request.url);
   const driveid = url.hostname.replace(/\..*/, "");
-  const dynamicBucket = env[driveid] as R2Bucket | undefined;
-  return dynamicBucket || env.BUCKET || null;
+  const dynamicBucket = env[driveid];
+  if (isR2BucketLike(dynamicBucket)) {
+    return dynamicBucket;
+  }
+  if (isR2BucketLike(env.BUCKET)) {
+    return env.BUCKET;
+  }
+  // Fallback: auto-discover any bound R2Bucket in env even if user named it differently (e.g. R2)
+  for (const val of Object.values(env)) {
+    if (isR2BucketLike(val)) {
+      return val;
+    }
+  }
+  return null;
 }
 
 export function getMasterSecret(env: FlareDriveEnv): string {

@@ -1,6 +1,6 @@
 // src/center/CenterApp.tsx
 import React, { useEffect, useState } from "react";
-import { Box, CircularProgress, Snackbar } from "@mui/material";
+import { Alert, Box, CircularProgress, Snackbar } from "@mui/material";
 import {
   CenterConfigResponse,
   fetchCenterConfig,
@@ -17,6 +17,7 @@ export default function CenterApp({ onNavigateHome }: CenterAppProps) {
   const [config, setConfig] = useState<CenterConfigResponse | null>(null);
   const [currentAdmin, setCurrentAdmin] = useState<PublicUserInfo | null>(null);
   const [initializing, setInitializing] = useState(true);
+  const [initError, setInitError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -39,7 +40,9 @@ export default function CenterApp({ onNavigateHome }: CenterAppProps) {
       })
       .catch((err: any) => {
         if (!mounted) return;
-        setToast(err?.message || "无法连接控制中心后端服务");
+        const msg = err?.message || "无法连接控制中心后端服务";
+        setInitError(msg);
+        setToast(msg);
         setConfig({
           turnstileEnabled: false,
           turnstileSiteKey: null,
@@ -58,6 +61,13 @@ export default function CenterApp({ onNavigateHome }: CenterAppProps) {
 
   return (
     <>
+      {initError && !currentAdmin && (
+        <Box sx={{ maxWidth: 680, mx: "auto", pt: 3, px: 2 }}>
+          <Alert severity="warning" sx={{ borderRadius: 2 }}>
+            {initError}
+          </Alert>
+        </Box>
+      )}
       {initializing ? (
         <Box
           sx={{
