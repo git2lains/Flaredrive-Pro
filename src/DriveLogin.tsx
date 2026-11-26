@@ -13,7 +13,6 @@ import {
   Typography,
 } from "@mui/material";
 import {
-  AdminPanelSettings as AdminPanelSettingsIcon,
   ArrowBack as ArrowBackIcon,
   Lock as LockIcon,
   Person as PersonIcon,
@@ -27,7 +26,6 @@ interface DriveLoginProps {
   turnstileSiteKey: string | null;
   publicRead?: boolean;
   onLoginSuccess: (user: DriveUserSummary) => void;
-  onOpenCenter: () => void;
   onCancelLogin?: () => void;
 }
 
@@ -36,7 +34,6 @@ export default function DriveLogin({
   turnstileSiteKey,
   publicRead,
   onLoginSuccess,
-  onOpenCenter,
   onCancelLogin,
 }: DriveLoginProps) {
   const [username, setUsername] = useState("");
@@ -314,15 +311,8 @@ export default function DriveLogin({
               )}
             </Button>
 
-            <Stack
-              direction="row"
-              alignItems="center"
-              justifyContent={
-                publicRead && onCancelLogin ? "space-between" : "center"
-              }
-              sx={{ pt: 0.5 }}
-            >
-              {publicRead && onCancelLogin && (
+            {publicRead && onCancelLogin && (
+              <Box sx={{ textAlign: "center", pt: 0.5 }}>
                 <Button
                   size="small"
                   startIcon={<ArrowBackIcon sx={{ fontSize: 16 }} />}
@@ -339,25 +329,8 @@ export default function DriveLogin({
                 >
                   返回公开浏览
                 </Button>
-              )}
-
-              <Button
-                size="small"
-                startIcon={<AdminPanelSettingsIcon sx={{ fontSize: 16 }} />}
-                onClick={onOpenCenter}
-                sx={{
-                  color: "rgba(255, 255, 255, 0.55)",
-                  textTransform: "none",
-                  fontSize: "0.82rem",
-                  "&:hover": {
-                    color: "#fff",
-                    backgroundColor: "transparent",
-                  },
-                }}
-              >
-                多用户控制中心
-              </Button>
-            </Stack>
+              </Box>
+            )}
           </Stack>
         </Box>
       </Paper>

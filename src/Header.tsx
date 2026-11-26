@@ -25,7 +25,6 @@ import {
   GridView as ViewIcon,
   ViewList as ListIcon,
   CloudUpload as UploadIcon,
-  AdminPanelSettings as AdminPanelSettingsIcon,
   Login as LoginIcon,
   Logout as LogoutIcon,
   PersonOutline as PersonOutlineIcon,
@@ -50,7 +49,6 @@ function Header({
   loginAvailable,
   onRequestLogin,
   onLogout,
-  onOpenCenter,
 }: {
   search: string;
   onSearchChange: (newSearch: string) => void;
@@ -65,7 +63,6 @@ function Header({
   loginAvailable?: boolean;
   onRequestLogin?: () => void;
   onLogout?: () => Promise<void> | void;
-  onOpenCenter: () => void;
 }) {
   const [sortAnchorEl, setSortAnchorEl] = useState<null | HTMLElement>(null);
   const [logoutConfirmOpen, setLogoutConfirmOpen] = useState(false);
@@ -253,14 +250,6 @@ function Header({
               onClick={() => setShowProgressDialog(true)}
             >
               <UploadIcon />
-            </IconButton>
-          </Tooltip>
-        )}
-
-        {(!sessionUser || sessionUser.role === "admin") && (
-          <Tooltip title="多用户控制中心 (/center)">
-            <IconButton color="inherit" onClick={onOpenCenter}>
-              <AdminPanelSettingsIcon />
             </IconButton>
           </Tooltip>
         )}

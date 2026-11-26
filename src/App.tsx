@@ -226,7 +226,6 @@ function App() {
             );
             setToastMessage(`欢迎回来，${user.username}`);
           }}
-          onOpenCenter={() => navigateTo("/center")}
           onCancelLogin={
             authConfig?.publicRead ? () => setShowLoginView(false) : undefined
           }
@@ -251,7 +250,6 @@ function App() {
               loginAvailable={Boolean(authConfig?.loginAvailable)}
               onRequestLogin={() => setShowLoginView(true)}
               onLogout={handleDriveLogout}
-              onOpenCenter={() => navigateTo("/center")}
             />
             <Main
               search={search}
