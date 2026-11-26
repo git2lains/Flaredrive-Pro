@@ -49,14 +49,35 @@ export async function handleRequestCopy(
   const src = await bucket.get(path);
   if (src === null) return notFound();
 
-  const decodedPathname = decodeURIComponent(destUrl.pathname).replace(
-    /\/$/,
-    ""
-  );
-  if (!decodedPathname.startsWith(WEBDAV_ENDPOINT))
-    return new Response("Bad Request", { status: 400 });
+  const basePrefix = params.endpointPrefix || WEBDAV_ENDPOINT;
+  let decodedPathname: string;
+  try {
+    decodedPathname = destUrl.pathname
+      .split("/")
+      .map((seg) => decodeURIComponent(seg))
+      .join("/")
+      .replace(/\/$/, "");
+  } catch {
+    return new Response("Bad Request: Invalid Destination URL", { status: 400 });
+  }
 
-  const rawDestVirtual = decodedPathname.slice(WEBDAV_ENDPOINT.length);
+  let rawDestVirtual: string;
+  if (
+    decodedPathname === "/webdav" ||
+    decodedPathname.startsWith(WEBDAV_ENDPOINT)
+  ) {
+    rawDestVirtual = decodedPathname.replace(/^\/webdav\/?/, "");
+  } else if (
+    basePrefix === "/" &&
+    decodedPathname.startsWith("/") &&
+    decodedPathname !== "/api" &&
+    !decodedPathname.startsWith("/api/")
+  ) {
+    rawDestVirtual = decodedPathname.slice(1);
+  } else {
+    return new Response("Bad Request", { status: 400 });
+  }
+
   const destVirtual = sanitizeVirtualPath(rawDestVirtual);
   if (destVirtual === null || destVirtual === "") {
     return new Response("Bad Request", { status: 400 });

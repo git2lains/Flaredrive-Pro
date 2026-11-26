@@ -1,4 +1,4 @@
-import { RequestHandlerParams, ROOT_OBJECT } from "./utils";
+import { hasDirectoryOrPrefix, RequestHandlerParams } from "./utils";
 import {
   ensureRootDirectoryMarkers,
   toPhysicalPath,
@@ -31,9 +31,8 @@ export async function handleRequestMkcol({
       user?.rootPath || "",
       virtualParentPath
     );
-    const parentDir =
-      physicalParent === "" ? ROOT_OBJECT : await bucket.head(physicalParent);
-    if (parentDir === null) return new Response("Conflict", { status: 409 });
+    const parentExists = await hasDirectoryOrPrefix(bucket, physicalParent);
+    if (!parentExists) return new Response("Conflict", { status: 409 });
   }
 
   await bucket.put(path, "", {

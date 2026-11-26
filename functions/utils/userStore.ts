@@ -60,6 +60,7 @@ export interface FlareDriveEnv {
   WEBDAV_USERNAME?: string;
   WEBDAV_PASSWORD?: string;
   WEBDAV_PUBLIC_READ?: string;
+  WEBDAV_CORS_ORIGIN?: string;
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
   AUTH_SECRET?: string;

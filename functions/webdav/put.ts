@@ -1,9 +1,9 @@
 import {
   createByteLimitedStream,
+  hasDirectoryOrPrefix,
   insufficientStorage,
   isValidThumbnailDigest,
   RequestHandlerParams,
-  ROOT_OBJECT,
 } from "./utils";
 import {
   applyStorageDelta,
@@ -80,7 +80,7 @@ export async function handleRequestPut(params: RequestHandlerParams) {
     return handleRequestPutMultipart(params);
   }
 
-  if (request.url.endsWith("/") || virtualPath === "") {
+  if (new URL(request.url).pathname.endsWith("/") || virtualPath === "") {
     return new Response("Method Not Allowed", { status: 405 });
   }
 
@@ -97,9 +97,8 @@ export async function handleRequestPut(params: RequestHandlerParams) {
         user?.rootPath || "",
         virtualParentPath
       );
-      const parentDir =
-        physicalParent === "" ? ROOT_OBJECT : await bucket.head(physicalParent);
-      if (parentDir === null) {
+      const parentExists = await hasDirectoryOrPrefix(bucket, physicalParent);
+      if (!parentExists) {
         return new Response("Conflict", { status: 409 });
       }
     }
@@ -169,7 +168,16 @@ export async function handleRequestPut(params: RequestHandlerParams) {
       await applyStorageDelta(bucket, env, path, actualDelta);
     }
 
-    return new Response(null, { status: 201 });
+    const responseHeaders = new Headers({
+      "Last-Modified": result.uploaded.toUTCString(),
+    });
+    const etagValue =
+      result.httpEtag || (result.etag ? `"${result.etag}"` : "");
+    if (etagValue) {
+      responseHeaders.set("ETag", etagValue);
+    }
+
+    return new Response(null, { status: 201, headers: responseHeaders });
   } catch (error: any) {
     if (
       limiterRef?.isExceeded() ||

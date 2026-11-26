@@ -84,6 +84,7 @@ export async function handleRequestPropfind({
   virtualPath,
   request,
   user,
+  endpointPrefix,
 }: RequestHandlerParams) {
   const responseTemplate = `<?xml version="1.0" encoding="utf-8" ?>
 <multistatus xmlns="DAV:" xmlns:fd="flaredrive">
@@ -151,13 +152,14 @@ export async function handleRequestPropfind({
     }
   }
 
+  const basePrefix = endpointPrefix || WEBDAV_ENDPOINT;
   const encodedHrefPath = (vKey: string) =>
     vKey
-      ? `${WEBDAV_ENDPOINT}${vKey
+      ? `${basePrefix}${vKey
           .split("/")
           .map(encodeURIComponent)
           .join("/")}`
-      : WEBDAV_ENDPOINT;
+      : basePrefix;
 
   const items = entries.map(({ virtualKey, obj, isRootEntry }) => {
     const properties = fromR2Object(obj, isRootEntry ? user : null);

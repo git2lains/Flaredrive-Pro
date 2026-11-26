@@ -15,6 +15,7 @@ export interface RequestHandlerParams {
   env: FlareDriveEnv;
   user: UserRecord | null;
   isShareRequest?: boolean;
+  endpointPrefix?: string;
 }
 
 export const WEBDAV_ENDPOINT = "/webdav/";
@@ -73,6 +74,48 @@ const ACTIVE_SCRIPT_CONTENT_TYPES = [
   "application/javascript",
 ];
 
+export function applyR2ObjectHttpHeaders(
+  headers: Headers,
+  obj: R2Object | typeof ROOT_OBJECT,
+  options?: { includeContentLength?: boolean }
+): void {
+  if ("writeHttpMetadata" in obj && typeof obj.writeHttpMetadata === "function") {
+    obj.writeHttpMetadata(headers);
+  } else if (obj.httpMetadata?.contentType) {
+    headers.set("Content-Type", obj.httpMetadata.contentType);
+  }
+
+  headers.set("Last-Modified", obj.uploaded.toUTCString());
+
+  if ("httpEtag" in obj && typeof obj.httpEtag === "string" && obj.httpEtag) {
+    headers.set("ETag", obj.httpEtag);
+  } else if (obj.etag) {
+    headers.set("ETag", obj.etag.startsWith('"') ? obj.etag : `"${obj.etag}"`);
+  }
+
+  if (options?.includeContentLength !== false) {
+    headers.set("Content-Length", String(obj.size));
+  }
+}
+
+export async function hasDirectoryOrPrefix(
+  bucket: R2Bucket,
+  physicalPath: string
+): Promise<boolean> {
+  if (physicalPath === "") {
+    return true;
+  }
+  const marker = await bucket.head(physicalPath);
+  if (marker !== null) {
+    return true;
+  }
+  const probe = await bucket.list({ prefix: `${physicalPath}/`, limit: 1 });
+  return (
+    probe.objects.length > 0 ||
+    Boolean(probe.delimitedPrefixes && probe.delimitedPrefixes.length > 0)
+  );
+}
+
 export function applySafeFileDownloadHeaders(
   headers: Headers,
   isThumbnail: boolean
@@ -126,7 +169,7 @@ export function createByteLimitedStream(
 export function parseBucketPath(context: any): [R2Bucket | null, string] {
   const { request, env, params } = context;
   const pathSegments = (params.path || []) as string[];
-  const rawPath = decodeURIComponent(pathSegments.join("/"));
+  const rawPath = pathSegments.map((seg) => decodeURIComponent(seg)).join("/");
   const bucket = resolveBucket(request, env);
   return [bucket, rawPath];
 }

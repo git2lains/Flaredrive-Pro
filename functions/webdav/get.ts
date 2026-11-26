@@ -1,4 +1,5 @@
 import {
+  applyR2ObjectHttpHeaders,
   applySafeFileDownloadHeaders,
   notFound,
   RequestHandlerParams,
@@ -43,7 +44,11 @@ export async function handleRequestGet({
   }
 
   const headers = new Headers();
-  obj.writeHttpMetadata(headers);
+  const isRangeResponse =
+    request.headers.has("Range") && obj.range !== undefined;
+  applyR2ObjectHttpHeaders(headers, obj, {
+    includeContentLength: !isRangeResponse,
+  });
   applySafeFileDownloadHeaders(headers, isThumbnail);
 
   return new Response(obj.body, { headers });
