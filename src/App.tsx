@@ -254,6 +254,7 @@ function App() {
             <Main
               search={search}
               onError={setError}
+              onNotify={setToastMessage}
               sortField={sortField}
               sortOrder={sortOrder}
               viewMode={viewMode}

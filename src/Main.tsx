@@ -6,6 +6,7 @@ import {
   Button,
   CircularProgress,
   Link,
+  Stack,
   Typography,
   Dialog,
   DialogTitle,
@@ -14,7 +15,13 @@ import {
   DialogActions,
   TextField,
 } from "@mui/material";
-import { Home as HomeIcon, NoteAdd as NoteAddIcon } from "@mui/icons-material";
+import {
+  Check as CheckIcon,
+  ContentCopy as ContentCopyIcon,
+  Home as HomeIcon,
+  NoteAdd as NoteAddIcon,
+  Share as ShareIcon,
+} from "@mui/icons-material";
 
 import FileGrid, { FileItem, isDirectory } from "./FileGrid";
 import MultiSelectToolbar from "./MultiSelectToolbar";
@@ -29,6 +36,34 @@ import {
 } from "./app/transfer";
 import { useTransferQueue, useUploadEnqueue } from "./app/transferQueue";
 import { SortField, SortOrder, ViewMode } from "./App";
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback to execCommand below
+    }
+  }
+
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.setAttribute("readonly", "");
+    textarea.style.position = "fixed";
+    textarea.style.left = "-9999px";
+    textarea.style.top = "-9999px";
+    document.body.appendChild(textarea);
+    textarea.focus();
+    textarea.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
 function Centered({ children }: { children: React.ReactNode }) {
   return (
@@ -121,6 +156,7 @@ function DropZone({
 function Main({
   search,
   onError,
+  onNotify,
   sortField,
   sortOrder,
   viewMode,
@@ -131,6 +167,7 @@ function Main({
 }: {
   search: string;
   onError: (error: Error) => void;
+  onNotify?: (message: string) => void;
   sortField: SortField;
   sortOrder: SortOrder;
   viewMode: ViewMode;
@@ -150,6 +187,16 @@ function Main({
   const [renameDialogOpen, setRenameDialogOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [shareDialogOpen, setShareDialogOpen] = useState(false);
+  const [shareFileName, setShareFileName] = useState("");
+  const [shareUrl, setShareUrl] = useState("");
+  const [shareCopied, setShareCopied] = useState(false);
+
+  const handleCloseShareDialog = useCallback(() => {
+    setShareDialogOpen(false);
+    setShareCopied(false);
+    setMultiSelected(null);
+  }, []);
 
   const transferQueue = useTransferQueue();
   const uploadEnqueue = useUploadEnqueue();
@@ -343,7 +390,7 @@ function Main({
           if (isReadOnly || !multiSelected?.length) return;
           setDeleteDialogOpen(true);
         }}
-        onShare={async () => {
+        onShare={() => {
           if (multiSelected?.length !== 1) return;
           const file = files.find((f) => f.key === multiSelected[0]);
           if (!file) return;
@@ -352,16 +399,10 @@ function Main({
             buildShareFileUrl(file, sessionUser?.username),
             window.location.href
           );
-          if (navigator.share) {
-            try {
-              await navigator.share({ url: url.toString() });
-            } catch {
-              // ignore cancel
-            }
-          } else if (navigator.clipboard) {
-            await navigator.clipboard.writeText(url.toString());
-            onError(new Error("分享链接已复制到剪贴板"));
-          }
+          setShareFileName(file.key.split("/").pop() || file.key);
+          setShareUrl(url.toString());
+          setShareCopied(false);
+          setShareDialogOpen(true);
         }}
       />
 
@@ -455,6 +496,81 @@ function Main({
             }}
           >
             删除
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* 自定义分享链接弹窗 */}
+      <Dialog
+        open={shareDialogOpen}
+        onClose={handleCloseShareDialog}
+        fullWidth
+        maxWidth="sm"
+        PaperProps={{
+          sx: {
+            borderRadius: 3,
+            backgroundColor: "rgba(20, 22, 37, 0.94)",
+            border: "1px solid rgba(255, 255, 255, 0.1)",
+          },
+        }}
+      >
+        <DialogTitle>
+          <Stack direction="row" alignItems="center" spacing={1}>
+            <ShareIcon fontSize="small" sx={{ color: "#8c82ff" }} />
+            <span>分享文件</span>
+          </Stack>
+        </DialogTitle>
+        <DialogContent>
+          <Stack spacing={1.5} sx={{ mt: 0.5 }}>
+            <Typography
+              variant="body2"
+              sx={{ color: "rgba(255, 255, 255, 0.85)", wordBreak: "break-all" }}
+            >
+              文件：{shareFileName}
+            </Typography>
+            <TextField
+              fullWidth
+              size="small"
+              value={shareUrl}
+              onFocus={(e) => e.target.select()}
+              InputProps={{
+                readOnly: true,
+                sx: {
+                  fontFamily: "monospace",
+                  fontSize: "0.85rem",
+                  backgroundColor: "rgba(255, 255, 255, 0.04)",
+                  borderRadius: 2,
+                },
+              }}
+            />
+            <Typography variant="caption" color="text.secondary">
+              持有此链接的用户可直接预览或下载该文件
+            </Typography>
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button onClick={handleCloseShareDialog}>关闭</Button>
+          <Button
+            variant="contained"
+            color={shareCopied ? "success" : "primary"}
+            startIcon={
+              shareCopied ? (
+                <CheckIcon fontSize="small" />
+              ) : (
+                <ContentCopyIcon fontSize="small" />
+              )
+            }
+            onClick={async () => {
+              const copied = await copyTextToClipboard(shareUrl);
+              if (copied) {
+                setShareCopied(true);
+                onNotify?.("分享链接已复制到剪贴板");
+              } else {
+                onError(new Error("自动复制失败，请手动选中链接复制"));
+              }
+            }}
+          >
+            {shareCopied ? "已复制" : "复制链接"}
           </Button>
         </DialogActions>
       </Dialog>
