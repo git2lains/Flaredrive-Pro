@@ -143,27 +143,89 @@ export function applySafeFileDownloadHeaders(
   }
 }
 
-export function createByteLimitedStream(
+export const STREAM_BUFFER_THRESHOLD_BYTES = 8 * 1024 * 1024;
+export const MAX_UNBOUNDED_STREAM_BYTES = 100 * 1024 * 1024;
+
+export async function readStreamWithLimit(
   body: ReadableStream<Uint8Array>,
   maxBytes: number
-): { stream: ReadableStream<Uint8Array>; isExceeded: () => boolean } {
+): Promise<Uint8Array> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
   let received = 0;
-  let exceeded = false;
-  const limiter = new TransformStream<Uint8Array, Uint8Array>({
-    transform(chunk, controller) {
-      received += chunk.byteLength;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      received += value.byteLength;
       if (received > maxBytes) {
-        exceeded = true;
-        controller.error(new Error("QUOTA_STREAM_LIMIT_EXCEEDED"));
-        return;
+        await reader.cancel().catch(() => {});
+        throw new Error("QUOTA_STREAM_LIMIT_EXCEEDED");
       }
-      controller.enqueue(chunk);
-    },
-  });
-  return {
-    stream: body.pipeThrough(limiter),
-    isExceeded: () => exceeded,
-  };
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (received === 0) {
+    return new Uint8Array(0);
+  }
+
+  const combined = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined;
+}
+
+export async function prepareR2UploadBody(
+  request: Request,
+  maxAllowedBytes: number | null
+): Promise<ReadableStream<Uint8Array> | Uint8Array> {
+  const rawContentLength = request.headers.get("Content-Length");
+  const parsedLength =
+    rawContentLength !== null && /^\d+$/.test(rawContentLength.trim())
+      ? Number(rawContentLength.trim())
+      : null;
+
+  if (!request.body || parsedLength === 0) {
+    return new Uint8Array(0);
+  }
+
+  if (
+    parsedLength !== null &&
+    maxAllowedBytes !== null &&
+    parsedLength > maxAllowedBytes
+  ) {
+    throw new Error("QUOTA_STREAM_LIMIT_EXCEEDED");
+  }
+
+  if (parsedLength === null || parsedLength <= STREAM_BUFFER_THRESHOLD_BYTES) {
+    const limit =
+      maxAllowedBytes !== null
+        ? parsedLength !== null
+          ? maxAllowedBytes
+          : Math.min(maxAllowedBytes, MAX_UNBOUNDED_STREAM_BYTES)
+        : parsedLength !== null
+        ? parsedLength
+        : MAX_UNBOUNDED_STREAM_BYTES;
+    return await readStreamWithLimit(request.body, limit);
+  }
+
+  if (typeof FixedLengthStream === "function") {
+    return request.body.pipeThrough(new FixedLengthStream(parsedLength));
+  }
+
+  return await readStreamWithLimit(
+    request.body,
+    maxAllowedBytes ?? parsedLength
+  );
 }
 
 export function parseBucketPath(context: any): [R2Bucket | null, string] {

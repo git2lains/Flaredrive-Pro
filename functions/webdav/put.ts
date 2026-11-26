@@ -1,8 +1,8 @@
 import {
-  createByteLimitedStream,
   hasDirectoryOrPrefix,
   insufficientStorage,
   isValidThumbnailDigest,
+  prepareR2UploadBody,
   RequestHandlerParams,
 } from "./utils";
 import {
@@ -36,37 +36,31 @@ async function handleRequestPutMultipart({
     return insufficientStorage();
   }
 
-  let uploadStream: ReadableStream<Uint8Array> = request.body;
-  let limiterRef: { isExceeded: () => boolean } | null = null;
+  let maxPartBytes: number | null = null;
   if (user && user.quotaBytes !== null && user.quotaBytes > 0) {
     const existingObj = await bucket.head(path);
-    const maxPartBytes = Math.max(
+    maxPartBytes = Math.max(
       0,
       user.quotaBytes - user.usedBytes + (existingObj?.size || 0)
     );
     if (maxPartBytes <= 0) {
       return insufficientStorage();
     }
-    const limited = createByteLimitedStream(request.body, maxPartBytes);
-    uploadStream = limited.stream;
-    limiterRef = limited;
   }
 
   try {
+    const uploadBody = await prepareR2UploadBody(request, maxPartBytes);
     const multipartUpload = bucket.resumeMultipartUpload(path, uploadId);
     const uploadedPart = await multipartUpload.uploadPart(
       partNumber,
-      uploadStream
+      uploadBody
     );
 
     return new Response(null, {
       headers: { "Content-Type": "application/json", etag: uploadedPart.etag },
     });
   } catch (err: any) {
-    if (
-      limiterRef?.isExceeded() ||
-      String(err?.message || "").includes("QUOTA_STREAM_LIMIT_EXCEEDED")
-    ) {
+    if (String(err?.message || "").includes("QUOTA_STREAM_LIMIT_EXCEEDED")) {
       return insufficientStorage();
     }
     throw err;
@@ -133,28 +127,19 @@ export async function handleRequestPut(params: RequestHandlerParams) {
     httpMetadata.contentDisposition = disposition;
   }
 
-  let bodyData: ReadableStream<Uint8Array> | null =
-    contentLengthHeader === "0" ? null : request.body;
-  let limiterRef: { isExceeded: () => boolean } | null = null;
-
-  if (bodyData) {
-    if (isSystemObject) {
-      const limited = createByteLimitedStream(bodyData, maxThumbnailBytes);
-      bodyData = limited.stream;
-      limiterRef = limited;
-    } else if (user && user.quotaBytes !== null && user.quotaBytes > 0) {
-      const oldSize = existingObj?.size || 0;
-      const maxAllowedSize = Math.max(
-        0,
-        user.quotaBytes - user.usedBytes + oldSize
-      );
-      const limited = createByteLimitedStream(bodyData, maxAllowedSize);
-      bodyData = limited.stream;
-      limiterRef = limited;
+  let maxAllowedBytes: number | null = null;
+  if (isSystemObject) {
+    maxAllowedBytes = maxThumbnailBytes;
+  } else if (user && user.quotaBytes !== null && user.quotaBytes > 0) {
+    const oldSize = existingObj?.size || 0;
+    maxAllowedBytes = Math.max(0, user.quotaBytes - user.usedBytes + oldSize);
+    if (declaredBytes > maxAllowedBytes) {
+      return insufficientStorage();
     }
   }
 
   try {
+    const bodyData = await prepareR2UploadBody(request, maxAllowedBytes);
     const result = await bucket.put(path, bodyData, {
       httpMetadata,
       customMetadata,
@@ -179,10 +164,7 @@ export async function handleRequestPut(params: RequestHandlerParams) {
 
     return new Response(null, { status: 201, headers: responseHeaders });
   } catch (error: any) {
-    if (
-      limiterRef?.isExceeded() ||
-      String(error?.message || "").includes("QUOTA_STREAM_LIMIT_EXCEEDED")
-    ) {
+    if (String(error?.message || "").includes("QUOTA_STREAM_LIMIT_EXCEEDED")) {
       if (isSystemObject) {
         return new Response("Payload Too Large", { status: 413 });
       }

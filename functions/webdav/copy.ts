@@ -137,7 +137,7 @@ export async function handleRequestCopy(
     return insufficientStorage();
   }
 
-  await bucket.put(destination, src.body, {
+  await bucket.put(destination, src.size === 0 ? "" : src.body, {
     httpMetadata: src.httpMetadata,
     customMetadata: src.customMetadata,
   });
@@ -151,7 +151,7 @@ export async function handleRequestCopy(
       const existingChild = await bucket.head(target);
       const childSrc = await bucket.get(object.key);
       if (childSrc === null) return 0;
-      await bucket.put(target, childSrc.body, {
+      await bucket.put(target, object.size === 0 ? "" : childSrc.body, {
         httpMetadata: object.httpMetadata,
         customMetadata: object.customMetadata,
       });
