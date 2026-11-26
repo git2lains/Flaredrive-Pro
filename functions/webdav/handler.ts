@@ -19,9 +19,11 @@ import { handleRequestUnlock } from "./unlock";
 import { handleRequestProppatch } from "./proppatch";
 import {
   authenticateBasicRequest,
+  authenticateDriveSessionRequest,
   clearAuthFailures,
   FlareDriveEnv,
   getClientIpKey,
+  isAuthConfigured,
   isRateLimited,
   isValidThumbnailPath,
   loadUserStore,
@@ -31,6 +33,7 @@ import {
   SYSTEM_PREFIX,
   toPhysicalPath,
   UserRecord,
+  WEB_CLIENT_HEADER_VALUE,
 } from "../utils/userStore";
 
 export const ALLOW_METHODS =
@@ -76,10 +79,14 @@ function handleMethodNotAllowed(): Response {
   return new Response(null, { status: 405 });
 }
 
-function unauthorizedResponse(): Response {
+function unauthorizedResponse(suppressBasicChallenge: boolean = false): Response {
+  const headers: Record<string, string> = {};
+  if (!suppressBasicChallenge) {
+    headers["WWW-Authenticate"] = `Basic realm="WebDAV"`;
+  }
   return new Response("Unauthorized", {
     status: 401,
-    headers: { "WWW-Authenticate": `Basic realm="WebDAV"` },
+    headers,
   });
 }
 
@@ -146,19 +153,37 @@ async function dispatchWebdavInner(
   const request: Request = context.request;
   const method = request.method.toUpperCase();
   const hasAuthHeader = Boolean(request.headers.get("Authorization"));
+  const isWebUiClient =
+    request.headers.get("X-Requested-With") === WEB_CLIENT_HEADER_VALUE;
+  const secFetchDest = request.headers.get("Sec-Fetch-Dest");
+  const suppressBasicChallenge =
+    isWebUiClient ||
+    secFetchDest === "image" ||
+    secFetchDest === "video" ||
+    secFetchDest === "audio";
   const ipRateKey = getClientIpKey(request, "webdav");
 
   if (method === "OPTIONS") {
     const isPreflight = request.headers.has("Access-Control-Request-Method");
-    if (isPreflight || !hasAuthHeader) {
+    if (isPreflight || !hasAuthHeader || isWebUiClient) {
+      if (isWebUiClient && !isPreflight) {
+        const bucket = resolveBucket(request, env);
+        if (bucket && isAuthConfigured(env)) {
+          const sessionUser = await authenticateDriveSessionRequest(
+            request,
+            bucket,
+            env
+          );
+          if (sessionUser) {
+            return attachUserHeaders(handleRequestOptions(), sessionUser);
+          }
+        }
+      }
       return handleRequestOptions();
     }
 
     const bucket = resolveBucket(request, env);
-    if (
-      bucket &&
-      ((env.WEBDAV_USERNAME && env.WEBDAV_PASSWORD) || env.AUTH_SECRET)
-    ) {
+    if (bucket && isAuthConfigured(env)) {
       if (isRateLimited(ipRateKey)) {
         return new Response("Too Many Failed Attempts, Please Try Again Later", {
           status: 429,
@@ -244,42 +269,89 @@ async function dispatchWebdavInner(
         return notFound();
       }
       effectiveRootPath = targetUser.rootPath;
-    } else if (hasAuthHeader && !isRateLimited(ipRateKey)) {
-      const auth = await authenticateBasicRequest(request, bucket, env);
-      if (auth.user) {
+    } else {
+      const sessionUser = isAuthConfigured(env)
+        ? await authenticateDriveSessionRequest(request, bucket, env, {
+            allowCookie: isWebUiClient || method === "GET" || method === "HEAD",
+          })
+        : null;
+      if (sessionUser) {
+        currentUser = sessionUser;
+        effectiveRootPath = sessionUser.rootPath;
+      } else if (!isWebUiClient && hasAuthHeader && !isRateLimited(ipRateKey)) {
+        const auth = await authenticateBasicRequest(request, bucket, env);
+        if (auth.user) {
+          currentUser = auth.user;
+          effectiveRootPath = auth.user.rootPath;
+        }
+      }
+    }
+  } else if (isWebUiClient) {
+    const sessionUser = isAuthConfigured(env)
+      ? await authenticateDriveSessionRequest(request, bucket, env)
+      : null;
+    if (sessionUser) {
+      currentUser = sessionUser;
+      effectiveRootPath = sessionUser.rootPath;
+    } else if (isPublicReadCandidate) {
+      effectiveRootPath = "";
+    } else if (!isAuthConfigured(env)) {
+      return forbidden("WebDAV protocol is not enabled");
+    } else {
+      return unauthorizedResponse(true);
+    }
+  } else {
+    if ((method === "GET" || method === "HEAD") && isAuthConfigured(env)) {
+      const cookieUser = await authenticateDriveSessionRequest(
+        request,
+        bucket,
+        env,
+        { allowCookie: true }
+      );
+      if (cookieUser) {
+        currentUser = cookieUser;
+        effectiveRootPath = cookieUser.rootPath;
+      }
+    }
+
+    if (!currentUser) {
+      const hasBasicAuth = Boolean(
+        request.headers.get("Authorization")?.startsWith("Basic ")
+      );
+      if (isPublicReadCandidate && !hasBasicAuth) {
+        effectiveRootPath = "";
+      } else {
+        if (!isAuthConfigured(env)) {
+          return forbidden("WebDAV protocol is not enabled");
+        }
+
+        if (isRateLimited(ipRateKey)) {
+          return new Response(
+            "Too Many Failed Attempts, Please Try Again Later",
+            {
+              status: 429,
+            }
+          );
+        }
+
+        const auth = await authenticateBasicRequest(request, bucket, env);
+        if (!auth.user) {
+          if (!auth.missingHeader) {
+            recordAuthFailure(ipRateKey);
+          }
+          return unauthorizedResponse(suppressBasicChallenge);
+        }
+        clearAuthFailures(ipRateKey);
         currentUser = auth.user;
         effectiveRootPath = auth.user.rootPath;
       }
     }
-  } else if (isPublicReadCandidate && !hasAuthHeader) {
-    effectiveRootPath = "";
-  } else {
-    if ((!env.WEBDAV_USERNAME || !env.WEBDAV_PASSWORD) && !env.AUTH_SECRET) {
-      return forbidden("WebDAV protocol is not enabled");
-    }
-
-    if (isRateLimited(ipRateKey)) {
-      return new Response("Too Many Failed Attempts, Please Try Again Later", {
-        status: 429,
-      });
-    }
-
-    const auth = await authenticateBasicRequest(request, bucket, env);
-    if (!auth.user) {
-      if (!auth.missingHeader) {
-        recordAuthFailure(ipRateKey);
-      }
-      return unauthorizedResponse();
-    }
-    clearAuthFailures(ipRateKey);
-    currentUser = auth.user;
-    effectiveRootPath = auth.user.rootPath;
   }
 
   // Enforce RO vs RW permissions
   if (!READ_ONLY_SAFE_METHODS.has(method)) {
     if (!currentUser) {
-      return unauthorizedResponse();
+      return unauthorizedResponse(suppressBasicChallenge);
     }
     if (currentUser.permission === "RO") {
       return forbidden("当前账号为只读权限 (RO)，禁止修改或上传文件");

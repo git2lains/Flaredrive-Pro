@@ -7,6 +7,7 @@
 const PBKDF2_ITERATIONS = 60000;
 const AES_SALT = "flaredrive-pro:aes-256-gcm:v1";
 const HMAC_SALT = "flaredrive-pro:center-session-hmac:v1";
+const DRIVE_HMAC_SALT = "flaredrive-pro:drive-session-hmac:v1";
 export const DUMMY_PASSWORD_SALT_HEX = "0123456789abcdef0123456789abcdef";
 
 export function bytesToHex(bytes: Uint8Array): string {
@@ -210,11 +211,22 @@ export interface AdminSessionPayload {
   exp: number;
 }
 
-async function deriveHmacKey(masterSecret: string): Promise<CryptoKey> {
+export interface DriveSessionPayload {
+  sub: string;
+  role: "admin" | "user";
+  pwdFp: string;
+  iat: number;
+  exp: number;
+}
+
+async function deriveHmacKey(
+  masterSecret: string,
+  salt: string = HMAC_SALT
+): Promise<CryptoKey> {
   const enc = new TextEncoder();
   const digest = await crypto.subtle.digest(
     "SHA-256",
-    enc.encode(`${HMAC_SALT}:${masterSecret}`)
+    enc.encode(`${salt}:${masterSecret}`)
   );
   return crypto.subtle.importKey(
     "raw",
@@ -277,6 +289,70 @@ export async function verifySessionToken(
     if (
       !payload.sub ||
       payload.role !== "admin" ||
+      !payload.pwdFp ||
+      payload.exp <= now
+    ) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export async function signDriveSessionToken(
+  username: string,
+  role: "admin" | "user",
+  passwordHash: string,
+  masterSecret: string,
+  ttlSeconds: number = 604800
+): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const payload: DriveSessionPayload = {
+    sub: username,
+    role,
+    pwdFp: passwordHash.slice(0, 16),
+    iat: now,
+    exp: now + ttlSeconds,
+  };
+  const payloadPart = bytesToBase64Url(
+    new TextEncoder().encode(JSON.stringify(payload))
+  );
+  const key = await deriveHmacKey(masterSecret, DRIVE_HMAC_SALT);
+  const sig = await crypto.subtle.sign(
+    "HMAC",
+    key,
+    new TextEncoder().encode(payloadPart)
+  );
+  const sigPart = bytesToBase64Url(new Uint8Array(sig));
+  return `${payloadPart}.${sigPart}`;
+}
+
+export async function verifyDriveSessionToken(
+  token: string,
+  masterSecret: string
+): Promise<DriveSessionPayload | null> {
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 2) return null;
+    const [payloadPart, sigPart] = parts;
+    const key = await deriveHmacKey(masterSecret, DRIVE_HMAC_SALT);
+    const sigBytes = base64UrlToBytes(sigPart);
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      key,
+      sigBytes,
+      new TextEncoder().encode(payloadPart)
+    );
+    if (!valid) return null;
+
+    const payload = JSON.parse(
+      new TextDecoder().decode(base64UrlToBytes(payloadPart))
+    ) as DriveSessionPayload;
+    const now = Math.floor(Date.now() / 1000);
+    if (
+      !payload.sub ||
+      (payload.role !== "admin" && payload.role !== "user") ||
       !payload.pwdFp ||
       payload.exp <= now
     ) {

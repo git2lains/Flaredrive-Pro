@@ -16,13 +16,14 @@ import {
 } from "@mui/material";
 import { Home as HomeIcon, NoteAdd as NoteAddIcon } from "@mui/icons-material";
 
-import FileGrid, { encodeKey, FileItem, isDirectory } from "./FileGrid";
+import FileGrid, { FileItem, isDirectory } from "./FileGrid";
 import MultiSelectToolbar from "./MultiSelectToolbar";
 import UploadDrawer, { UploadFab } from "./UploadDrawer";
 import TextPadDrawer from "./TextPadDrawer";
 import {
   buildShareFileUrl,
   copyPaste,
+  deleteDriveItem,
   DriveSessionUser,
   fetchPath,
 } from "./app/transfer";
@@ -125,6 +126,7 @@ function Main({
   viewMode,
   setShowProgressDialog,
   sessionUser,
+  publicRead,
   onSessionUserChange,
 }: {
   search: string;
@@ -134,6 +136,7 @@ function Main({
   viewMode: ViewMode;
   setShowProgressDialog: (show: boolean) => void;
   sessionUser: DriveSessionUser | null;
+  publicRead?: boolean;
   onSessionUserChange: (user: DriveSessionUser | null) => void;
 }) {
   const [cwd, setCwd] = useState("");
@@ -151,7 +154,9 @@ function Main({
   const transferQueue = useTransferQueue();
   const uploadEnqueue = useUploadEnqueue();
 
-  const isReadOnly = sessionUser?.permission === "RO";
+  const isReadOnly = sessionUser
+    ? sessionUser.permission === "RO"
+    : Boolean(publicRead);
 
   const fetchFiles = useCallback(() => {
     fetchPath(cwd)
@@ -437,12 +442,7 @@ function Main({
               try {
                 if (multiSelected?.length) {
                   for (const key of multiSelected) {
-                    const res = await fetch(`/webdav/${encodeKey(key)}`, {
-                      method: "DELETE",
-                    });
-                    if (!res.ok) {
-                      throw new Error("删除失败或无权限");
-                    }
+                    await deleteDriveItem(key);
                   }
                   fetchFiles();
                 }

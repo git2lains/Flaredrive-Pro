@@ -1,6 +1,11 @@
 import pLimit from "p-limit";
 
 import { encodeKey, FileItem } from "../FileGrid";
+import {
+  buildDriveAuthHeaders,
+  emitDriveUnauthorized,
+  setStoredDriveToken,
+} from "./auth";
 import { TransferTask } from "./transferQueue";
 
 const WEBDAV_ENDPOINT = "/webdav/";
@@ -19,6 +24,18 @@ export function getLatestDriveUser(): DriveSessionUser | null {
   return latestSessionUser;
 }
 
+export function clearLatestDriveUser(): void {
+  latestSessionUser = null;
+}
+
+function driveFetch(url: string, init?: RequestInit): Promise<Response> {
+  return fetch(url, {
+    ...init,
+    headers: buildDriveAuthHeaders(init?.headers),
+    credentials: "same-origin",
+  });
+}
+
 function formatHttpError(status: number, fallback: string): Error {
   if (status === 503) {
     return new Error(
@@ -32,7 +49,10 @@ function formatHttpError(status: number, fallback: string): Error {
     return new Error("权限不足：当前账号为只读模式 (RO) 或无权操作");
   }
   if (status === 401) {
-    return new Error("身份验证失败，请刷新页面重新登录");
+    latestSessionUser = null;
+    setStoredDriveToken(null);
+    emitDriveUnauthorized();
+    return new Error("登录状态已过期或未登录，请重新登录");
   }
   return new Error(fallback);
 }
@@ -41,7 +61,7 @@ export async function fetchPath(path: string): Promise<{
   items: FileItem[];
   sessionUser: DriveSessionUser | null;
 }> {
-  const res = await fetch(`${WEBDAV_ENDPOINT}${encodeKey(path)}`, {
+  const res = await driveFetch(`${WEBDAV_ENDPOINT}${encodeKey(path)}`, {
     method: "PROPFIND",
     headers: { Depth: "1" },
   });
@@ -192,12 +212,13 @@ function xhrFetch(
 ) {
   return new Promise<Response>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
+    xhr.withCredentials = true;
     xhr.upload.onprogress = requestInit.onUploadProgress ?? null;
     xhr.open(
       requestInit.method ?? "GET",
       url instanceof Request ? url.url : url
     );
-    const headers = new Headers(requestInit.headers);
+    const headers = buildDriveAuthHeaders(requestInit.headers);
     headers.forEach((value, key) => xhr.setRequestHeader(key, value));
     xhr.onload = () => {
       const headers = xhr
@@ -242,7 +263,7 @@ export async function multipartUpload(
   const headers = options?.headers || {};
   headers["content-type"] = file.type;
 
-  const uploadResponse = await fetch(`/webdav/${encodeKey(key)}?uploads`, {
+  const uploadResponse = await driveFetch(`/webdav/${encodeKey(key)}?uploads`, {
     headers,
     method: "POST",
   });
@@ -298,10 +319,13 @@ export async function multipartUpload(
   );
   const uploadedParts = await Promise.all(promises);
   const completeParams = new URLSearchParams({ uploadId });
-  const response = await fetch(`/webdav/${encodeKey(key)}?${completeParams}`, {
-    method: "POST",
-    body: JSON.stringify({ parts: uploadedParts }),
-  });
+  const response = await driveFetch(
+    `/webdav/${encodeKey(key)}?${completeParams}`,
+    {
+      method: "POST",
+      body: JSON.stringify({ parts: uploadedParts }),
+    }
+  );
   if (!response.ok) {
     throw formatHttpError(response.status, await response.text());
   }
@@ -314,7 +338,7 @@ export async function copyPaste(source: string, target: string, move = false) {
     `${WEBDAV_ENDPOINT}${encodeKey(target)}`,
     window.location.href
   );
-  const res = await fetch(uploadUrl, {
+  const res = await driveFetch(uploadUrl, {
     method: move ? "MOVE" : "COPY",
     headers: { Destination: destinationUrl.href },
   });
@@ -330,9 +354,18 @@ export async function createFolder(cwd: string, folderName: string) {
   }
   const folderKey = `${cwd}${folderName}`;
   const uploadUrl = `${WEBDAV_ENDPOINT}${encodeKey(folderKey)}`;
-  const res = await fetch(uploadUrl, { method: "MKCOL" });
+  const res = await driveFetch(uploadUrl, { method: "MKCOL" });
   if (!res.ok) {
     throw formatHttpError(res.status, "创建文件夹失败");
+  }
+}
+
+export async function deleteDriveItem(key: string): Promise<void> {
+  const res = await driveFetch(`${WEBDAV_ENDPOINT}${encodeKey(key)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) {
+    throw formatHttpError(res.status, "删除失败或无权限");
   }
 }
 
@@ -358,7 +391,7 @@ export async function processTransferTask({
 
       const thumbnailUploadUrl = `/webdav/_$flaredrive$/thumbnails/${digestHex}.png`;
       try {
-        const thumbRes = await fetch(thumbnailUploadUrl, {
+        const thumbRes = await driveFetch(thumbnailUploadUrl, {
           method: "PUT",
           body: thumbnailBlob,
         });

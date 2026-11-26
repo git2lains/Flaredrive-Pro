@@ -6,6 +6,8 @@ import {
   hashPassword,
   parseBasicAuthHeader,
   sha256Hex,
+  timingSafeEqual,
+  verifyDriveSessionToken,
   verifyPassword,
 } from "./crypto";
 
@@ -13,6 +15,9 @@ export const SYSTEM_PREFIX = "_$flaredrive$/";
 export const THUMBNAIL_PREFIX = "_$flaredrive$/thumbnails/";
 export const USER_STORE_KEY = "_$flaredrive$/system/users.enc";
 export const DEFAULT_ADMIN_QUOTA_BYTES = 9 * 1024 * 1024 * 1024; // 9.0 GB
+export const DRIVE_SESSION_COOKIE_NAME = "fd_drive_session";
+export const CENTER_SESSION_COOKIE_NAME = "fd_center_session";
+export const WEB_CLIENT_HEADER_VALUE = "FlareDrive-Web";
 
 export type UserRole = "admin" | "user";
 export type UserPermission = "RW" | "RO";
@@ -416,6 +421,81 @@ export async function verifyUserCredentials(
   }
   verifiedAuthCache.set(cacheKey, Date.now() + AUTH_CACHE_TTL_MS);
   return { user };
+}
+
+export function isAuthConfigured(env: FlareDriveEnv): boolean {
+  return Boolean(
+    (env.WEBDAV_USERNAME && env.WEBDAV_PASSWORD) ||
+      (env.AUTH_SECRET && env.AUTH_SECRET.trim().length > 0)
+  );
+}
+
+export function parseCookieValue(
+  cookieHeader: string | null,
+  name: string
+): string | null {
+  if (!cookieHeader) return null;
+  const parts = cookieHeader.split(";");
+  for (const part of parts) {
+    const [k, ...rest] = part.trim().split("=");
+    if (k === name) {
+      try {
+        return decodeURIComponent(rest.join("="));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+export function extractDriveSessionToken(
+  request: Request,
+  options?: { allowCookie?: boolean }
+): string | null {
+  const auth = request.headers.get("Authorization");
+  if (auth && auth.startsWith("Bearer ")) {
+    const token = auth.slice(7).trim();
+    if (token) return token;
+  }
+  if (options?.allowCookie !== false) {
+    return parseCookieValue(
+      request.headers.get("Cookie"),
+      DRIVE_SESSION_COOKIE_NAME
+    );
+  }
+  return null;
+}
+
+export async function authenticateDriveSessionRequest(
+  request: Request,
+  bucket: R2Bucket,
+  env: FlareDriveEnv,
+  options?: { allowCookie?: boolean }
+): Promise<UserRecord | null> {
+  const token = extractDriveSessionToken(request, options);
+  if (!token) return null;
+
+  let masterSecret: string;
+  try {
+    masterSecret = getMasterSecret(env);
+  } catch {
+    return null;
+  }
+
+  const payload = await verifyDriveSessionToken(token, masterSecret);
+  if (!payload) return null;
+
+  const store = await loadUserStore(bucket, env);
+  const user = store.users.find((u) => u.username === payload.sub);
+  if (
+    !user ||
+    !user.enabled ||
+    !timingSafeEqual(payload.pwdFp, user.passwordHash.slice(0, 16))
+  ) {
+    return null;
+  }
+  return user;
 }
 
 export async function authenticateBasicRequest(
