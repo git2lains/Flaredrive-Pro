@@ -5,6 +5,12 @@ import {
   UserRecord,
 } from "../utils/userStore";
 
+export interface ShareVerificationContext {
+  sigBytes: Uint8Array;
+  shareSecret: string;
+  username: string;
+}
+
 export interface RequestHandlerParams {
   bucket: R2Bucket;
   /** Physical R2 object key (with user's rootPath prefix applied) */
@@ -15,6 +21,7 @@ export interface RequestHandlerParams {
   env: FlareDriveEnv;
   user: UserRecord | null;
   isShareRequest?: boolean;
+  shareContext?: ShareVerificationContext;
   endpointPrefix?: string;
 }
 

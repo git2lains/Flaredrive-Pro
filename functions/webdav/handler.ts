@@ -3,6 +3,7 @@ import {
   notFound,
   parseBucketPath,
   RequestHandlerParams,
+  ShareVerificationContext,
   WEBDAV_ENDPOINT,
 } from "./utils";
 import { handleRequestCopy } from "./copy";
@@ -18,11 +19,18 @@ import { handleRequestLock } from "./lock";
 import { handleRequestUnlock } from "./unlock";
 import { handleRequestProppatch } from "./proppatch";
 import {
+  computeShareUid,
+  parseAndUnmaskShareToken,
+  timingSafeEqualBytes,
+  verifyShareTokenSig,
+} from "../utils/crypto";
+import {
   authenticateBasicRequest,
   authenticateDriveSessionRequest,
   clearAuthFailures,
   FlareDriveEnv,
   getClientIpKey,
+  getShareSecret,
   isAuthConfigured,
   isRateLimited,
   isValidThumbnailPath,
@@ -244,14 +252,12 @@ async function dispatchWebdavInner(
   }
 
   const url = new URL(request.url);
-  const rawShareToken = url.searchParams.get("t");
-  // Share token must be a non-empty string and never applies to system/thumbnail paths or root empty path
-  const hasShareToken =
+  // Share token must never apply to system/thumbnail paths or root empty path
+  const hasShareParam =
     ["GET", "HEAD"].includes(method) &&
     !isSystemPath &&
     virtualPath !== "" &&
-    typeof rawShareToken === "string" &&
-    rawShareToken.trim().length > 0;
+    url.searchParams.has("s");
 
   const isPublicReadCandidate =
     env.WEBDAV_PUBLIC_READ === "1" &&
@@ -259,32 +265,83 @@ async function dispatchWebdavInner(
 
   let currentUser: UserRecord | null = null;
   let effectiveRootPath = "";
+  let shareContext: ShareVerificationContext | undefined = undefined;
 
-  if (hasShareToken) {
-    const shareUsername = url.searchParams.get("u");
-    if (shareUsername) {
-      const store = await loadUserStore(bucket, env);
-      const targetUser = store.users.find((u) => u.username === shareUsername);
-      if (!targetUser || !targetUser.enabled) {
-        return notFound();
+  if (hasShareParam) {
+    const rawShareToken = (url.searchParams.get("s") || "").trim();
+    const shareSecret = getShareSecret(env);
+    if (!rawShareToken || !shareSecret) {
+      return notFound();
+    }
+
+    const unmasked = await parseAndUnmaskShareToken(rawShareToken, shareSecret);
+    if (!unmasked) {
+      return notFound();
+    }
+
+    const candidates: Array<{ username: string; rootPath: string }> = [];
+    if (env.WEBDAV_PUBLIC_READ === "1") {
+      const anonUid = await computeShareUid("", shareSecret);
+      if (timingSafeEqualBytes(unmasked.uidBytes, anonUid)) {
+        candidates.push({ username: "", rootPath: "" });
       }
-      effectiveRootPath = targetUser.rootPath;
-    } else {
-      const sessionUser = isAuthConfigured(env)
-        ? await authenticateDriveSessionRequest(request, bucket, env, {
-            allowCookie: isWebUiClient || method === "GET" || method === "HEAD",
-          })
-        : null;
-      if (sessionUser) {
-        currentUser = sessionUser;
-        effectiveRootPath = sessionUser.rootPath;
-      } else if (!isWebUiClient && hasAuthHeader && !isRateLimited(ipRateKey)) {
-        const auth = await authenticateBasicRequest(request, bucket, env);
-        if (auth.user) {
-          currentUser = auth.user;
-          effectiveRootPath = auth.user.rootPath;
+    }
+
+    if (isAuthConfigured(env)) {
+      const store = await loadUserStore(bucket, env);
+      for (const u of store.users) {
+        if (!u.enabled) continue;
+        const userUid = await computeShareUid(u.username, shareSecret);
+        if (timingSafeEqualBytes(unmasked.uidBytes, userUid)) {
+          candidates.push({ username: u.username, rootPath: u.rootPath });
         }
       }
+    }
+
+    if (candidates.length === 0) {
+      return notFound();
+    }
+
+    if (candidates.length === 1) {
+      effectiveRootPath = candidates[0].rootPath;
+      shareContext = {
+        sigBytes: unmasked.sigBytes,
+        shareSecret,
+        username: candidates[0].username,
+      };
+    } else {
+      let matched: { username: string; rootPath: string } | null = null;
+      for (const candidate of candidates) {
+        const candidatePath = toPhysicalPath(candidate.rootPath, virtualPath);
+        const headObj = await bucket.head(candidatePath);
+        if (
+          !headObj ||
+          headObj.httpMetadata?.contentType === "application/x-directory"
+        ) {
+          continue;
+        }
+        const sigOk = await verifyShareTokenSig({
+          sigBytes: unmasked.sigBytes,
+          shareSecret,
+          virtualPath,
+          size: headObj.size,
+          uploadedMs: headObj.uploaded.getTime(),
+          username: candidate.username,
+        });
+        if (sigOk) {
+          matched = candidate;
+          break;
+        }
+      }
+      if (!matched) {
+        return notFound();
+      }
+      effectiveRootPath = matched.rootPath;
+      shareContext = {
+        sigBytes: unmasked.sigBytes,
+        shareSecret,
+        username: matched.username,
+      };
     }
   } else if (isWebUiClient) {
     const sessionUser = isAuthConfigured(env)
@@ -370,7 +427,8 @@ async function dispatchWebdavInner(
     request,
     env,
     user: currentUser,
-    isShareRequest: hasShareToken,
+    isShareRequest: hasShareParam,
+    shareContext,
     endpointPrefix: options?.endpointPrefix ?? WEBDAV_ENDPOINT,
   });
 

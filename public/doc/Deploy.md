@@ -30,6 +30,8 @@
 |----------------------|----|----------------------------------------|------|
 | WEBDAV_USERNAME      | 任意 | 初始超级管理员账号                              | 是    |
 | WEBDAV_PASSWORD      | 任意 | 初始超级管理员密码（同时用于 R2 用户库 AES-256-GCM 加密） | 是    |
+| AUTH_SECRET          | 任意 | 独立的加密与会话签名主密钥（建议配置高强度随机字符串） | 否    |
+| SHARE_SALT           | 任意 | 分享链接签名与掩码盐值（修改可一键吊销全站历史分享链接） | 否    |
 | TURNSTILE_SITE_KEY   | 任意 | Cloudflare Turnstile 站点公钥（启用 `/center` 登录人机验证） | 否    |
 | TURNSTILE_SECRET_KEY | 任意 | Cloudflare Turnstile 服务端密钥             | 否    |
 | WEBDAV_PUBLIC_READ   | 1  | 加入这个环境变量代表启用公开读取权限                     | 否    |

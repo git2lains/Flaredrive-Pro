@@ -115,30 +115,28 @@ export async function fetchPath(path: string): Promise<{
         "flaredrive",
         "thumbnail"
       )[0]?.textContent;
+      const shareToken =
+        response.getElementsByTagNameNS("flaredrive", "share")[0]?.textContent ||
+        undefined;
       return {
         key: decodeHrefKey(href),
         size: size ? Number(size) : 0,
         uploaded: lastModified!,
         httpMetadata: { contentType: contentType! },
         customMetadata: { thumbnail },
+        shareToken,
       } as FileItem;
     });
   return { items, sessionUser: latestSessionUser };
 }
 
-export function buildShareFileUrl(
-  file: FileItem,
-  username?: string | null
-): string {
-  const t = `${file.size.toString(36)}-${Math.floor(
-    new Date(file.uploaded).getTime() / 1000
-  ).toString(36)}`;
-  const params = new URLSearchParams({ t });
-  const effectiveUser = username ?? latestSessionUser?.username;
-  if (effectiveUser) {
-    params.set("u", effectiveUser);
+export function buildShareFileUrl(file: FileItem): string {
+  const baseUrl = `/webdav/${encodeKey(file.key)}`;
+  if (file.shareToken) {
+    const params = new URLSearchParams({ s: file.shareToken });
+    return `${baseUrl}?${params.toString()}`;
   }
-  return `/webdav/${encodeKey(file.key)}?${params.toString()}`;
+  return baseUrl;
 }
 
 const THUMBNAIL_SIZE = 144;

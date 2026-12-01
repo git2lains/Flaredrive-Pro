@@ -5,7 +5,8 @@ import {
   ROOT_OBJECT,
   WEBDAV_ENDPOINT,
 } from "./utils";
-import { toVirtualPath, UserRecord } from "../utils/userStore";
+import { computeShareUid, createShareToken } from "../utils/crypto";
+import { getShareSecret, toVirtualPath, UserRecord } from "../utils/userStore";
 
 type DavProperties = {
   creationdate: string | undefined;
@@ -19,6 +20,7 @@ type DavProperties = {
   "quota-used-bytes"?: string;
   "quota-available-bytes"?: string;
   "fd:thumbnail": string | undefined;
+  "fd:share"?: string | undefined;
 };
 
 function fromR2Object(
@@ -83,6 +85,7 @@ export async function handleRequestPropfind({
   path,
   virtualPath,
   request,
+  env,
   user,
   endpointPrefix,
 }: RequestHandlerParams) {
@@ -161,9 +164,29 @@ export async function handleRequestPropfind({
           .join("/")}`
       : basePrefix;
 
-  const items = entries.map(({ virtualKey, obj, isRootEntry }) => {
-    const properties = fromR2Object(obj, isRootEntry ? user : null);
-    return `
+  const shareSecret = getShareSecret(env);
+  const shareOwner = user ? user.username : "";
+  const ownerUid = shareSecret
+    ? await computeShareUid(shareOwner, shareSecret)
+    : null;
+
+  const items = await Promise.all(
+    entries.map(async ({ virtualKey, obj, isRootEntry }) => {
+      const properties = fromR2Object(obj, isRootEntry ? user : null);
+      const isDirObj =
+        obj === ROOT_OBJECT ||
+        obj.httpMetadata?.contentType === "application/x-directory";
+      if (!isDirObj && virtualKey !== "" && shareSecret && ownerUid) {
+        properties["fd:share"] = await createShareToken({
+          shareSecret,
+          username: shareOwner,
+          virtualPath: virtualKey,
+          size: obj.size,
+          uploadedMs: obj.uploaded.getTime(),
+          precomputedUid: ownerUid,
+        });
+      }
+      return `
   <response>
     <href>${escapeXml(encodedHrefPath(virtualKey))}</href>
     <propstat>
@@ -180,7 +203,8 @@ export async function handleRequestPropfind({
       <status>HTTP/1.1 200 OK</status>
     </propstat>
   </response>`;
-  });
+    })
+  );
 
   return new Response(responseTemplate.replace("{{items}}", items.join("")), {
     status: 207,

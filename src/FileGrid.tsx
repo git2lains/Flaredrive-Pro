@@ -17,6 +17,7 @@ export interface FileItem {
   uploaded: string;
   httpMetadata: { contentType: string };
   customMetadata?: { thumbnail?: string };
+  shareToken?: string;
 }
 
 function extractFilename(key: string) {
@@ -38,7 +39,6 @@ function FileGrid({
   onMultiSelect,
   emptyMessage,
   viewMode,
-  currentUsername,
 }: {
   files: FileItem[];
   onCwdChange: (newCwd: string) => void;
@@ -46,7 +46,6 @@ function FileGrid({
   onMultiSelect: (key: string) => void;
   emptyMessage?: React.ReactNode;
   viewMode: ViewMode;
-  currentUsername?: string | null;
 }) {
   return files.length === 0 ? (
     <>{emptyMessage}</>
@@ -88,7 +87,7 @@ function FileGrid({
                 onCwdChange(file.key + "/");
               } else {
                 window.open(
-                  buildShareFileUrl(file, currentUsername),
+                  buildShareFileUrl(file),
                   "_blank",
                   "noopener,noreferrer"
                 );

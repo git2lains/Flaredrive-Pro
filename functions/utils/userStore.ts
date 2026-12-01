@@ -69,6 +69,7 @@ export interface FlareDriveEnv {
   TURNSTILE_SITE_KEY?: string;
   TURNSTILE_SECRET_KEY?: string;
   AUTH_SECRET?: string;
+  SHARE_SALT?: string;
   [key: string]: unknown;
 }
 
@@ -177,6 +178,20 @@ export function getMasterSecret(env: FlareDriveEnv): string {
     return `${env.WEBDAV_USERNAME || "admin"}:${env.WEBDAV_PASSWORD}`;
   }
   throw new Error("WEBDAV_PASSWORD or AUTH_SECRET is not configured");
+}
+
+export function getShareSecret(env: FlareDriveEnv): string | null {
+  const salt = typeof env.SHARE_SALT === "string" ? env.SHARE_SALT.trim() : "";
+  let baseSecret = "";
+  try {
+    baseSecret = getMasterSecret(env);
+  } catch {
+    baseSecret = "";
+  }
+  if (!baseSecret && !salt) {
+    return null;
+  }
+  return `${baseSecret}:${salt}`;
 }
 
 export function toPublicUser(user: UserRecord): PublicUserInfo {

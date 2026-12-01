@@ -5,20 +5,18 @@ import {
   RequestHandlerParams,
   ROOT_OBJECT,
 } from "./utils";
-import { timingSafeEqual } from "../utils/crypto";
+import { verifyShareTokenSig } from "../utils/crypto";
 import { THUMBNAIL_PREFIX } from "../utils/userStore";
 
 export async function handleRequestHead({
   bucket,
   path,
   virtualPath,
-  request,
   isShareRequest,
+  shareContext,
 }: RequestHandlerParams) {
   const isThumbnail = path.startsWith(THUMBNAIL_PREFIX);
-  const url = new URL(request.url);
-  const isShareLookup =
-    isShareRequest || (!isThumbnail && url.searchParams.has("t"));
+  const isShareLookup = Boolean(isShareRequest);
 
   let obj: R2Object | typeof ROOT_OBJECT | null = null;
   if (virtualPath === "" && !isShareLookup) {
@@ -43,17 +41,21 @@ export async function handleRequestHead({
 
   if (isShareLookup) {
     if (
+      !shareContext ||
       isThumbnail ||
       obj.httpMetadata?.contentType === "application/x-directory"
     ) {
       return notFound();
     }
-    const t = url.searchParams.get("t") || "";
-    const expectedToken = `${obj.size.toString(36)}-${Math.floor(
-      obj.uploaded.getTime() / 1000
-    ).toString(36)}`;
-
-    if (!t || !timingSafeEqual(t, expectedToken)) {
+    const sigOk = await verifyShareTokenSig({
+      sigBytes: shareContext.sigBytes,
+      shareSecret: shareContext.shareSecret,
+      virtualPath,
+      size: obj.size,
+      uploadedMs: obj.uploaded.getTime(),
+      username: shareContext.username,
+    });
+    if (!sigOk) {
       return notFound();
     }
   }

@@ -322,7 +322,6 @@ function Main({
             onMultiSelect={handleMultiSelect}
             emptyMessage={<Centered>没有找到文件和文件夹</Centered>}
             viewMode={viewMode}
-            currentUsername={sessionUser?.username}
           />
         </DropZone>
       )}
@@ -375,7 +374,7 @@ function Main({
           if (!file) return;
 
           const a = document.createElement("a");
-          a.href = buildShareFileUrl(file, sessionUser?.username);
+          a.href = buildShareFileUrl(file);
           a.download = file.key.split("/").pop()!;
           a.click();
         }}
@@ -396,7 +395,7 @@ function Main({
           if (!file) return;
 
           const url = new URL(
-            buildShareFileUrl(file, sessionUser?.username),
+            buildShareFileUrl(file),
             window.location.href
           );
           setShareFileName(file.key.split("/").pop() || file.key);

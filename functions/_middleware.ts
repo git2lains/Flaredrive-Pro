@@ -57,7 +57,7 @@ export const onRequest: PagesFunction<FlareDriveEnv> = async function (
       });
     }
 
-    const hasShareToken = Boolean(url.searchParams.get("t")?.trim());
+    const hasShareToken = url.searchParams.has("s");
     const isPublicRead = env.WEBDAV_PUBLIC_READ === "1";
     const acceptsHtml = (request.headers.get("Accept") || "").includes(
       "text/html"

@@ -39,7 +39,7 @@
 - **安全加固**：
   - 支持接入 Cloudflare Turnstile 人机验证（同时覆盖前台网盘登录与 `/center` 后台登录）
   - 内置 IP 登录失败速率限制（5 分钟内失败 10 次触发锁定）及 CSRF 请求头校验
-  - 下载/分享链接采用 Token（`t`）及用户隔离参数（`u`）校验，防止文件路径爆破
+  - 下载/分享链接采用 22 字符紧凑 `HMAC-SHA256` 掩码签名参数（`s`），完全隐藏用户名、文件体积与时间戳并绑定路径防篡改；支持通过环境变量 `SHARE_SALT` 一键吊销全站历史分享链接
   - 针对 HTML、SVG、XML、JS 等潜在可执行脚本类文件响应自动附加 `Content-Security-Policy: sandbox`、`X-Content-Type-Options: nosniff` 及 `Content-Disposition: attachment`，防范存储型 XSS
 
 ### WebDAV 协议增强
@@ -66,6 +66,7 @@
 | `WEBDAV_USERNAME` | 初始超级管理员用户名（也是 R2 用户库初始化管理员） | 如 `admin` | 是 |
 | `WEBDAV_PASSWORD` | 初始超级管理员密码（未单独设置 `AUTH_SECRET` 时同时用于主密钥派生） | 强密码 | 是 |
 | `AUTH_SECRET` | 独立的加密与会话签名主密钥（用于 AES-256-GCM 与 HMAC-SHA256；配置后修改管理员密码不会导致已有用户库解密失效） | 随机高强度字符串 | 否 |
+| `SHARE_SALT` | 独立的分享链接签名与掩码盐值；修改该值可一键吊销全站历史分享链接，且不影响用户库解密与现有登录会话；未配置时自动基于主密钥派生 | 随机高强度字符串 | 否 |
 | `WEBDAV_PUBLIC_READ` | 设为 `1` 时开启公开只读访问，未登录访客可浏览与下载文件 | `1` | 否 |
 | `WEBDAV_CORS_ORIGIN` | 自定义 WebDAV 响应头 `Access-Control-Allow-Origin` 允许的源 | `*` | 否 |
 | `TURNSTILE_SITE_KEY` | Cloudflare Turnstile 站点公钥（与 `TURNSTILE_SECRET_KEY` 同时配置时启用登录人机验证） | `0x4AAA...` | 否 |
