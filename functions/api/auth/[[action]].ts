@@ -1,5 +1,5 @@
 // functions/api/auth/[[action]].ts
-import { signDriveSessionToken } from "../../utils/crypto";
+import { createShareToken, signDriveSessionToken } from "../../utils/crypto";
 import {
   authenticateDriveSessionRequest,
   CENTER_SESSION_COOKIE_NAME,
@@ -8,16 +8,22 @@ import {
   FlareDriveEnv,
   getClientIpKey,
   getMasterSecret,
+  getShareSecret,
   isAuthConfigured,
   isRateLimited,
   recordAuthFailure,
   resolveBucket,
+  sanitizeVirtualPath,
+  SYSTEM_PREFIX,
+  toPhysicalPath,
   UserRecord,
   verifyUserCredentials,
   WEB_CLIENT_HEADER_VALUE,
 } from "../../utils/userStore";
 
 const DRIVE_SESSION_TTL_SECONDS = 604800; // 7 days
+const MIN_SHARE_TTL_SECONDS = 60;
+const MAX_SHARE_TTL_SECONDS = 3650 * 86400; // 3650 days (10 years)
 
 function jsonResponse(
   data: unknown,
@@ -235,6 +241,94 @@ export const onRequest: PagesFunction<FlareDriveEnv> = async function (
         `${CENTER_SESSION_COOKIE_NAME}=; Path=/api/center; HttpOnly; SameSite=Strict; Max-Age=0${secureAttr}`
       );
       return jsonResponse({ ok: true }, 200, headers);
+    }
+
+    // 4. POST /api/auth/share
+    if (action === "share" && method === "POST") {
+      const loginAvailable = isAuthConfigured(env);
+      const publicRead = env.WEBDAV_PUBLIC_READ === "1";
+      const currentUser = loginAvailable
+        ? await authenticateDriveSessionRequest(request, bucket, env)
+        : null;
+      if (!currentUser && !publicRead) {
+        return jsonResponse(
+          { error: "登录状态已过期或未登录，请重新登录" },
+          401
+        );
+      }
+
+      const body = (await request.json()) as {
+        path?: unknown;
+        expiresInSeconds?: unknown;
+      };
+      const rawPath = typeof body.path === "string" ? body.path : "";
+      if (rawPath.replace(/^\/+/, "").startsWith(SYSTEM_PREFIX)) {
+        return jsonResponse({ error: "禁止分享系统内部文件" }, 403);
+      }
+
+      const virtualPath = sanitizeVirtualPath(rawPath);
+      if (!virtualPath) {
+        return jsonResponse({ error: "无效的文件路径" }, 400);
+      }
+
+      if (
+        typeof body.expiresInSeconds !== "number" ||
+        !Number.isFinite(body.expiresInSeconds)
+      ) {
+        return jsonResponse(
+          {
+            error:
+              "无效的有效期时长（请选择永久有效，或设置 1 分钟至 3650 天之间）",
+          },
+          400
+        );
+      }
+
+      const ttl = Math.floor(body.expiresInSeconds);
+      if (
+        ttl !== 0 &&
+        (ttl < MIN_SHARE_TTL_SECONDS || ttl > MAX_SHARE_TTL_SECONDS)
+      ) {
+        return jsonResponse(
+          {
+            error:
+              "无效的有效期时长（请选择永久有效，或设置 1 分钟至 3650 天之间）",
+          },
+          400
+        );
+      }
+
+      const shareOwner = currentUser ? currentUser.username : "";
+      const effectiveRootPath = currentUser ? currentUser.rootPath : "";
+      const physicalPath = toPhysicalPath(effectiveRootPath, virtualPath);
+      const headObj = await bucket.head(physicalPath);
+      if (
+        !headObj ||
+        headObj.httpMetadata?.contentType === "application/x-directory"
+      ) {
+        return jsonResponse({ error: "文件不存在或不支持分享文件夹" }, 404);
+      }
+
+      const shareSecret = getShareSecret(env);
+      if (!shareSecret) {
+        return jsonResponse({ token: null, expiresAt: null }, 200);
+      }
+
+      const expiresAtSec =
+        ttl === 0 ? 0 : Math.floor(Date.now() / 1000) + ttl;
+      const token = await createShareToken({
+        shareSecret,
+        username: shareOwner,
+        virtualPath,
+        size: headObj.size,
+        uploadedMs: headObj.uploaded.getTime(),
+        expiresAtSec,
+      });
+
+      return jsonResponse({
+        token,
+        expiresAt: expiresAtSec > 0 ? expiresAtSec * 1000 : null,
+      });
     }
 
     return jsonResponse({ error: "Not Found" }, 404);

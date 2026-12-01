@@ -88,6 +88,10 @@ async function driveAuthFetch<T>(
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    if (res.status === 401 && action !== "login") {
+      setStoredDriveToken(null);
+      emitDriveUnauthorized();
+    }
     throw new Error((data as any)?.error || `请求失败 (${res.status})`);
   }
   return data as T;
@@ -128,4 +132,18 @@ export async function logoutDrive(): Promise<void> {
     setStoredDriveToken(null);
     setStoredCenterToken(null);
   }
+}
+
+export async function createShareLink(
+  params: { path: string; expiresInSeconds: number },
+  signal?: AbortSignal
+): Promise<{ token: string | null; expiresAt: number | null }> {
+  return driveAuthFetch<{ token: string | null; expiresAt: number | null }>(
+    "share",
+    {
+      method: "POST",
+      body: JSON.stringify(params),
+      signal,
+    }
+  );
 }

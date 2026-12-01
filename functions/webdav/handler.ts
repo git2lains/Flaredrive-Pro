@@ -279,6 +279,11 @@ async function dispatchWebdavInner(
       return notFound();
     }
 
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (unmasked.expiresAtSec > 0 && nowSec > unmasked.expiresAtSec) {
+      return notFound();
+    }
+
     const candidates: Array<{ username: string; rootPath: string }> = [];
     if (env.WEBDAV_PUBLIC_READ === "1") {
       const anonUid = await computeShareUid("", shareSecret);
@@ -308,6 +313,7 @@ async function dispatchWebdavInner(
         sigBytes: unmasked.sigBytes,
         shareSecret,
         username: candidates[0].username,
+        expiresAtSec: unmasked.expiresAtSec,
       };
     } else {
       let matched: { username: string; rootPath: string } | null = null;
@@ -327,6 +333,7 @@ async function dispatchWebdavInner(
           size: headObj.size,
           uploadedMs: headObj.uploaded.getTime(),
           username: candidate.username,
+          expiresAtSec: unmasked.expiresAtSec,
         });
         if (sigOk) {
           matched = candidate;
@@ -341,6 +348,7 @@ async function dispatchWebdavInner(
         sigBytes: unmasked.sigBytes,
         shareSecret,
         username: matched.username,
+        expiresAtSec: unmasked.expiresAtSec,
       };
     }
   } else if (isWebUiClient) {

@@ -8,9 +8,9 @@ const PBKDF2_ITERATIONS = 60000;
 const AES_SALT = "flaredrive-pro:aes-256-gcm:v1";
 const HMAC_SALT = "flaredrive-pro:center-session-hmac:v1";
 const DRIVE_HMAC_SALT = "flaredrive-pro:drive-session-hmac:v1";
-const SHARE_UID_SALT = "flaredrive-pro:share-uid-hmac:v1";
-const SHARE_SIG_SALT = "flaredrive-pro:share-sig-hmac:v1";
-const SHARE_MASK_SALT = "flaredrive-pro:share-mask-hmac:v1";
+const SHARE_UID_SALT = "flaredrive-pro:share-uid-hmac:v2";
+const SHARE_SIG_SALT = "flaredrive-pro:share-sig-hmac:v2";
+const SHARE_MASK_SALT = "flaredrive-pro:share-mask-hmac:v2";
 export const DUMMY_PASSWORD_SALT_HEX = "0123456789abcdef0123456789abcdef";
 
 export function bytesToHex(bytes: Uint8Array): string {
@@ -421,11 +421,13 @@ function buildShareSigInput(
   virtualPath: string,
   size: number,
   uploadedMs: number,
-  username: string
+  username: string,
+  expiresAtSec: number
 ): Uint8Array {
   const mtimeSec = Math.floor(uploadedMs / 1000);
+  const expSec = Math.max(0, Math.floor(expiresAtSec));
   return new TextEncoder().encode(
-    `${virtualPath}\0${size}\0${mtimeSec}\0${username}`
+    `${virtualPath}\0${size}\0${mtimeSec}\0${username}\0${expSec}`
   );
 }
 
@@ -435,8 +437,13 @@ export async function createShareToken(params: {
   virtualPath: string;
   size: number;
   uploadedMs: number;
+  expiresAtSec: number;
   precomputedUid?: Uint8Array;
 }): Promise<string> {
+  const expSec = Math.max(0, Math.floor(params.expiresAtSec));
+  if (expSec > 0xffffffff) {
+    throw new Error("Share expiration timestamp exceeds uint32 range");
+  }
   const { sigKey, maskKey } = await getShareCryptoKeys(params.shareSecret);
   const uidBytes =
     params.precomputedUid ??
@@ -445,44 +452,55 @@ export async function createShareToken(params: {
     params.virtualPath,
     params.size,
     params.uploadedMs,
-    params.username
+    params.username,
+    expSec
   );
   const sigFull = await crypto.subtle.sign("HMAC", sigKey, sigInput);
   const sigBytes = new Uint8Array(sigFull, 0, 12);
   const maskFull = await crypto.subtle.sign("HMAC", maskKey, sigBytes);
-  const maskBytes = new Uint8Array(maskFull, 0, 4);
+  const maskBytes = new Uint8Array(maskFull, 0, 8);
 
-  const out = new Uint8Array(16);
-  for (let i = 0; i < 4; i++) {
-    out[i] = uidBytes[i] ^ maskBytes[i];
+  const header = new Uint8Array(8);
+  header.set(uidBytes, 0);
+  new DataView(header.buffer).setUint32(4, expSec, false);
+
+  const out = new Uint8Array(20);
+  for (let i = 0; i < 8; i++) {
+    out[i] = header[i] ^ maskBytes[i];
   }
-  out.set(sigBytes, 4);
+  out.set(sigBytes, 8);
   return bytesToBase64Url(out);
 }
 
 export async function parseAndUnmaskShareToken(
   token: string,
   shareSecret: string
-): Promise<{ uidBytes: Uint8Array; sigBytes: Uint8Array } | null> {
-  if (!/^[A-Za-z0-9_-]{22}$/.test(token)) {
+): Promise<{
+  uidBytes: Uint8Array;
+  expiresAtSec: number;
+  sigBytes: Uint8Array;
+} | null> {
+  if (!/^[A-Za-z0-9_-]{27}$/.test(token)) {
     return null;
   }
   try {
     const tokenBytes = base64UrlToBytes(token);
-    if (tokenBytes.length !== 16 || bytesToBase64Url(tokenBytes) !== token) {
+    if (tokenBytes.length !== 20 || bytesToBase64Url(tokenBytes) !== token) {
       return null;
     }
-    const maskedUid = tokenBytes.slice(0, 4);
-    const sigBytes = tokenBytes.slice(4, 16);
+    const maskedHeader = tokenBytes.slice(0, 8);
+    const sigBytes = tokenBytes.slice(8, 20);
     const { maskKey } = await getShareCryptoKeys(shareSecret);
     const maskFull = await crypto.subtle.sign("HMAC", maskKey, sigBytes);
-    const maskBytes = new Uint8Array(maskFull, 0, 4);
+    const maskBytes = new Uint8Array(maskFull, 0, 8);
 
-    const uidBytes = new Uint8Array(4);
-    for (let i = 0; i < 4; i++) {
-      uidBytes[i] = maskedUid[i] ^ maskBytes[i];
+    const header = new Uint8Array(8);
+    for (let i = 0; i < 8; i++) {
+      header[i] = maskedHeader[i] ^ maskBytes[i];
     }
-    return { uidBytes, sigBytes };
+    const uidBytes = header.slice(0, 4);
+    const expiresAtSec = new DataView(header.buffer).getUint32(4, false);
+    return { uidBytes, expiresAtSec, sigBytes };
   } catch {
     return null;
   }
@@ -495,6 +513,7 @@ export async function verifyShareTokenSig(params: {
   size: number;
   uploadedMs: number;
   username: string;
+  expiresAtSec: number;
 }): Promise<boolean> {
   if (params.sigBytes.length !== 12) {
     return false;
@@ -504,7 +523,8 @@ export async function verifyShareTokenSig(params: {
     params.virtualPath,
     params.size,
     params.uploadedMs,
-    params.username
+    params.username,
+    params.expiresAtSec
   );
   const expectedFull = await crypto.subtle.sign("HMAC", sigKey, sigInput);
   const expectedSig = new Uint8Array(expectedFull, 0, 12);

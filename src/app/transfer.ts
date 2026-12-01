@@ -130,13 +130,20 @@ export async function fetchPath(path: string): Promise<{
   return { items, sessionUser: latestSessionUser };
 }
 
-export function buildShareFileUrl(file: FileItem): string {
-  const baseUrl = `/webdav/${encodeKey(file.key)}`;
-  if (file.shareToken) {
-    const params = new URLSearchParams({ s: file.shareToken });
+export function buildShareUrlFromKeyAndToken(
+  key: string,
+  token?: string | null
+): string {
+  const baseUrl = `/webdav/${encodeKey(key)}`;
+  if (token) {
+    const params = new URLSearchParams({ s: token });
     return `${baseUrl}?${params.toString()}`;
   }
   return baseUrl;
+}
+
+export function buildShareFileUrl(file: FileItem): string {
+  return buildShareUrlFromKeyAndToken(file.key, file.shareToken);
 }
 
 const THUMBNAIL_SIZE = 144;

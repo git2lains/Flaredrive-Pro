@@ -169,6 +169,9 @@ export async function handleRequestPropfind({
   const ownerUid = shareSecret
     ? await computeShareUid(shareOwner, shareSecret)
     : null;
+  const PROPFIND_PREVIEW_TTL_SECONDS = 86400;
+  const previewExpiresAtSec =
+    Math.floor(Date.now() / 1000) + PROPFIND_PREVIEW_TTL_SECONDS;
 
   const items = await Promise.all(
     entries.map(async ({ virtualKey, obj, isRootEntry }) => {
@@ -183,6 +186,7 @@ export async function handleRequestPropfind({
           virtualPath: virtualKey,
           size: obj.size,
           uploadedMs: obj.uploaded.getTime(),
+          expiresAtSec: previewExpiresAtSec,
           precomputedUid: ownerUid,
         });
       }

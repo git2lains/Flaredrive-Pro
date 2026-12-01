@@ -9,6 +9,7 @@ export interface ShareVerificationContext {
   sigBytes: Uint8Array;
   shareSecret: string;
   username: string;
+  expiresAtSec: number;
 }
 
 export interface RequestHandlerParams {

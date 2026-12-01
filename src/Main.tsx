@@ -1,11 +1,16 @@
 // src/Main.tsx
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Box,
   Breadcrumbs,
   Button,
   CircularProgress,
+  FormControlLabel,
   Link,
+  MenuItem,
+  Radio,
+  RadioGroup,
+  Select,
   Stack,
   Typography,
   Dialog,
@@ -27,8 +32,10 @@ import FileGrid, { FileItem, isDirectory } from "./FileGrid";
 import MultiSelectToolbar from "./MultiSelectToolbar";
 import UploadDrawer, { UploadFab } from "./UploadDrawer";
 import TextPadDrawer from "./TextPadDrawer";
+import { createShareLink } from "./app/auth";
 import {
   buildShareFileUrl,
+  buildShareUrlFromKeyAndToken,
   copyPaste,
   deleteDriveItem,
   DriveSessionUser,
@@ -36,6 +43,9 @@ import {
 } from "./app/transfer";
 import { useTransferQueue, useUploadEnqueue } from "./app/transferQueue";
 import { SortField, SortOrder, ViewMode } from "./App";
+
+type ShareExpiryMode = "custom" | "permanent";
+type ShareDurationUnit = "days" | "hours";
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
   if (navigator.clipboard?.writeText) {
@@ -188,15 +198,112 @@ function Main({
   const [renameValue, setRenameValue] = useState("");
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [shareDialogOpen, setShareDialogOpen] = useState(false);
+  const [shareTargetKey, setShareTargetKey] = useState<string | null>(null);
   const [shareFileName, setShareFileName] = useState("");
+  const [shareExpiryMode, setShareExpiryMode] =
+    useState<ShareExpiryMode>("custom");
+  const [shareDurationValue, setShareDurationValue] = useState("7");
+  const [shareDurationUnit, setShareDurationUnit] =
+    useState<ShareDurationUnit>("days");
   const [shareUrl, setShareUrl] = useState("");
+  const [shareExpiresAt, setShareExpiresAt] = useState<number | null>(null);
+  const [shareLoading, setShareLoading] = useState(false);
+  const [shareError, setShareError] = useState<string | null>(null);
   const [shareCopied, setShareCopied] = useState(false);
+  const shareJustOpenedRef = useRef(false);
 
   const handleCloseShareDialog = useCallback(() => {
     setShareDialogOpen(false);
     setShareCopied(false);
+    setShareTargetKey(null);
     setMultiSelected(null);
   }, []);
+
+  useEffect(() => {
+    if (!shareDialogOpen || !shareTargetKey) {
+      return;
+    }
+
+    setShareCopied(false);
+
+    let ttlSeconds = 0;
+    if (shareExpiryMode === "custom") {
+      const trimmed = shareDurationValue.trim();
+      const num = Number(trimmed);
+      const maxVal = shareDurationUnit === "days" ? 3650 : 87600;
+      if (!trimmed || !Number.isFinite(num) || num <= 0) {
+        setShareError("请输入大于 0 的有效时长");
+        setShareUrl("");
+        setShareExpiresAt(null);
+        setShareLoading(false);
+        return;
+      }
+      if (num > maxVal) {
+        setShareError(
+          shareDurationUnit === "days"
+            ? "自定义时长最多不超过 3650 天"
+            : "自定义时长最多不超过 87600 小时"
+        );
+        setShareUrl("");
+        setShareExpiresAt(null);
+        setShareLoading(false);
+        return;
+      }
+      ttlSeconds = Math.round(
+        num * (shareDurationUnit === "days" ? 86400 : 3600)
+      );
+      if (ttlSeconds < 60) {
+        setShareError("自定义时长至少为 1 分钟");
+        setShareUrl("");
+        setShareExpiresAt(null);
+        setShareLoading(false);
+        return;
+      }
+    }
+
+    const expiresInSeconds = shareExpiryMode === "permanent" ? 0 : ttlSeconds;
+    setShareError(null);
+    setShareLoading(true);
+
+    const delayMs =
+      shareJustOpenedRef.current || shareExpiryMode === "permanent" ? 0 : 200;
+    shareJustOpenedRef.current = false;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await createShareLink(
+          { path: shareTargetKey, expiresInSeconds },
+          controller.signal
+        );
+        if (controller.signal.aborted) return;
+        const url = new URL(
+          buildShareUrlFromKeyAndToken(shareTargetKey, res.token),
+          window.location.href
+        );
+        setShareUrl(url.toString());
+        setShareExpiresAt(res.expiresAt);
+        setShareLoading(false);
+      } catch (err: any) {
+        if (controller.signal.aborted) return;
+        setShareError(err?.message || "生成分享链接失败");
+        setShareUrl("");
+        setShareExpiresAt(null);
+        setShareLoading(false);
+      }
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [
+    shareDialogOpen,
+    shareTargetKey,
+    shareExpiryMode,
+    shareDurationValue,
+    shareDurationUnit,
+  ]);
 
   const transferQueue = useTransferQueue();
   const uploadEnqueue = useUploadEnqueue();
@@ -394,13 +501,16 @@ function Main({
           const file = files.find((f) => f.key === multiSelected[0]);
           if (!file) return;
 
-          const url = new URL(
-            buildShareFileUrl(file),
-            window.location.href
-          );
+          setShareTargetKey(file.key);
           setShareFileName(file.key.split("/").pop() || file.key);
-          setShareUrl(url.toString());
+          setShareExpiryMode("custom");
+          setShareDurationValue("7");
+          setShareDurationUnit("days");
+          setShareUrl("");
+          setShareExpiresAt(null);
+          setShareError(null);
           setShareCopied(false);
+          shareJustOpenedRef.current = true;
           setShareDialogOpen(true);
         }}
       />
@@ -527,11 +637,70 @@ function Main({
             >
               文件：{shareFileName}
             </Typography>
+            <Box>
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ display: "block", mb: 0.5 }}
+              >
+                有效期
+              </Typography>
+              <RadioGroup
+                row
+                value={shareExpiryMode}
+                onChange={(e) => {
+                  shareJustOpenedRef.current = true;
+                  setShareExpiryMode(e.target.value as ShareExpiryMode);
+                }}
+              >
+                <FormControlLabel
+                  value="custom"
+                  control={<Radio size="small" />}
+                  label="自定义时长"
+                />
+                <FormControlLabel
+                  value="permanent"
+                  control={<Radio size="small" />}
+                  label="永久有效"
+                />
+              </RadioGroup>
+              {shareExpiryMode === "custom" && (
+                <Stack direction="row" spacing={1.5} sx={{ mt: 1 }}>
+                  <TextField
+                    size="small"
+                    type="number"
+                    value={shareDurationValue}
+                    onChange={(e) => setShareDurationValue(e.target.value)}
+                    placeholder="输入时长"
+                    inputProps={{
+                      min: 1,
+                      max: shareDurationUnit === "days" ? 3650 : 87600,
+                      step: "any",
+                    }}
+                    sx={{ flex: 1 }}
+                  />
+                  <Select
+                    size="small"
+                    value={shareDurationUnit}
+                    onChange={(e) => {
+                      shareJustOpenedRef.current = true;
+                      setShareDurationUnit(e.target.value as ShareDurationUnit);
+                    }}
+                    sx={{ minWidth: 105 }}
+                  >
+                    <MenuItem value="days">天</MenuItem>
+                    <MenuItem value="hours">小时</MenuItem>
+                  </Select>
+                </Stack>
+              )}
+            </Box>
             <TextField
               fullWidth
               size="small"
-              value={shareUrl}
-              onFocus={(e) => e.target.select()}
+              value={shareLoading ? "正在生成分享链接..." : shareUrl}
+              onFocus={(e) => {
+                if (!shareLoading && shareUrl) e.target.select();
+              }}
               InputProps={{
                 readOnly: true,
                 sx: {
@@ -542,15 +711,35 @@ function Main({
                 },
               }}
             />
-            <Typography variant="caption" color="text.secondary">
-              持有此链接的用户可直接预览或下载该文件
-            </Typography>
+            {shareError ? (
+              <Typography variant="caption" color="error">
+                {shareError}
+              </Typography>
+            ) : shareLoading ? (
+              <Typography variant="caption" color="text.secondary">
+                正在签名生成分享链接...
+              </Typography>
+            ) : shareExpiryMode === "permanent" ? (
+              <Typography variant="caption" color="text.secondary">
+                永久有效 · 持有此链接的用户可直接预览或下载该文件
+              </Typography>
+            ) : shareExpiresAt ? (
+              <Typography variant="caption" color="text.secondary">
+                有效期至 {new Date(shareExpiresAt).toLocaleString()} ·
+                到期后自动失效
+              </Typography>
+            ) : (
+              <Typography variant="caption" color="text.secondary">
+                持有此链接的用户可直接预览或下载该文件
+              </Typography>
+            )}
           </Stack>
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>
           <Button onClick={handleCloseShareDialog}>关闭</Button>
           <Button
             variant="contained"
+            disabled={shareLoading || Boolean(shareError) || !shareUrl}
             color={shareCopied ? "success" : "primary"}
             startIcon={
               shareCopied ? (

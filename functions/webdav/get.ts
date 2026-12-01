@@ -38,6 +38,7 @@ export async function handleRequestGet({
       size: obj.size,
       uploadedMs: obj.uploaded.getTime(),
       username: shareContext.username,
+      expiresAtSec: shareContext.expiresAtSec,
     });
     if (!sigOk) {
       return notFound();
