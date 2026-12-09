@@ -118,3 +118,7 @@ https://<你的域名>/center
 
 - [longern 的 FlareDrive 原始项目](https://github.com/longern/FlareDrive)
 - [Gemini 3.1 Pro Preview](https://aistudio.google.com/)
+
+## 作者主页
+
+- 个人网站：[https://git2lains.github.io/personal-site](https://git2lains.github.io/personal-site)
