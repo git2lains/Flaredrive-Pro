@@ -331,6 +331,33 @@ export default function DriveLogin({
                 </Button>
               </Box>
             )}
+
+            <Box sx={{ textAlign: "center", pt: 0.5 }}>
+              <Typography
+                variant="caption"
+                sx={{ color: "rgba(255, 255, 255, 0.42)", letterSpacing: 0.3 }}
+              >
+                by{" "}
+                <Box
+                  component="a"
+                  href="https://git2lains.github.io/personal-site"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  sx={{
+                    color: "rgba(156, 146, 255, 0.9)",
+                    textDecoration: "none",
+                    fontWeight: 600,
+                    transition: "color 0.2s ease",
+                    "&:hover": {
+                      color: "#b8b0ff",
+                      textDecoration: "underline",
+                    },
+                  }}
+                >
+                  lains
+                </Box>
+              </Typography>
+            </Box>
           </Stack>
         </Box>
       </Paper>
